@@ -20,6 +20,11 @@ public class MpsFabricacionDetalle {
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "mps_id", nullable = false)
     private MpsFabricacionSemanal mps;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "item_id")
+    private MpsFabricacionItem item;
+    @Column(name = "lote_ordinal")
+    private Integer loteOrdinal;
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "semiterminado_id", nullable = false)
     private SemiTerminado semiTerminado;

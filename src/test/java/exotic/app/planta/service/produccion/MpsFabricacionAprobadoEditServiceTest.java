@@ -39,6 +39,7 @@ class MpsFabricacionAprobadoEditServiceTest {
 
     @BeforeEach void setup() {
         programa = new MpsFabricacionSemanal(); programa.setId(1L); programa.setWeekStartDate(week);
+        programa.setModeloProgramacion(ModeloMpsFabricacion.LEGADO_INICIO);
         programa.setEstado(EstadoMpsSemanal.CERRADO);
         var semi = new SemiTerminado(); semi.setProductoId("S1"); semi.setTipoUnidades("KG"); semi.setRequiereOrdenFabricacion(true);
         detalle = new MpsFabricacionDetalle(); detalle.setId(1L); detalle.setMps(programa); detalle.setSemiTerminado(semi);

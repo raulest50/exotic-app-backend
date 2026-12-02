@@ -64,6 +64,9 @@ public final class MpsFabricacionDTOs {
 
     @Data
     public static class ProgramaResponse {
+        private exotic.app.planta.model.produccion.fabricacion.ModeloMpsFabricacion modeloProgramacion =
+                exotic.app.planta.model.produccion.fabricacion.ModeloMpsFabricacion.LOTES_ENTREGA;
+        private List<MpsFabricacionProgramacionDTOs.ItemResponse> items = new ArrayList<>();
         private Long id;
         private Long version;
         private LocalDate weekStartDate;

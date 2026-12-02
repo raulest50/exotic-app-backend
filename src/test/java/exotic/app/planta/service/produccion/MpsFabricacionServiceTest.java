@@ -60,7 +60,8 @@ class MpsFabricacionServiceTest {
         assertNull(dto.getId());
         assertNull(dto.getVersion());
         assertTrue(dto.getPropuestas().isEmpty());
-        assertEquals(WEEK.plusDays(6), dto.getWeekEndDate());
+        assertEquals(WEEK.plusDays(5), dto.getWeekEndDate());
+        assertEquals(ModeloMpsFabricacion.LOTES_ENTREGA, dto.getModeloProgramacion());
         verify(programaRepo, never()).saveAndFlush(any());
         verifyNoInteractions(ordenRepo, loteRepo, ordenService);
     }
@@ -84,13 +85,21 @@ class MpsFabricacionServiceTest {
     }
 
     @Test
-    void primeraPropuestaConservaCantidadDecimalYNoEmiteFabricacion() {
+    void rutaLegadaNoCreaSemanasNuevasConCantidadLibre() {
+        var error = assertThrows(ResponseStatusException.class,
+                () -> service.guardar(WEEK, request(null, List.of(linea(null, "S1"))), actor));
+        assertEquals(409, error.getStatusCode().value());
+        verify(programaRepo, never()).saveAndFlush(any());
+        verifyNoInteractions(semiRepo, ordenRepo, loteRepo, ordenService);
+    }
+
+    @Test
+    void tandaEnBorradorLegadoExistenteConservaCantidadDecimalSinEmitir() {
+        when(programaRepo.findByWeekForUpdate(WEEK)).thenReturn(Optional.of(programa()));
         when(semiRepo.findById("S1")).thenReturn(Optional.of(semi("S1")));
-        var dto = service.guardar(WEEK, request(null, List.of(linea(null, "S1"))), actor);
-        assertEquals(new BigDecimal("12.3456"), dto.getPropuestas().get(0).getCantidad());
-        assertEquals("KG", dto.getPropuestas().get(0).getUnidadMedida());
-        verify(programaRepo).saveAndFlush(argThat(p -> p.getCreadoPor().equals("planificador")
-                && p.getDetalles().size() == 1 && p.getDetalles().get(0).getMps() == p));
+        var dto = service.guardar(WEEK, request(3L, List.of(linea(null, "S1"))), actor);
+        assertEquals(new BigDecimal("12.3456"), dto.getPropuestas().getFirst().getCantidad());
+        assertEquals("KG", dto.getPropuestas().getFirst().getUnidadMedida());
         verifyNoInteractions(ordenRepo, loteRepo, ordenService);
     }
 
@@ -139,15 +148,16 @@ class MpsFabricacionServiceTest {
 
     @Test
     void inicioDebeEstarEnSemanaPeroFinalPuedeEstarEnLaSiguiente() {
+        when(programaRepo.findByWeekForUpdate(WEEK)).thenReturn(Optional.of(programa()));
         var linea = linea(null, "S1");
         linea.setFechaInicio(WEEK.plusWeeks(1).atStartOfDay());
-        assertThrows(IllegalArgumentException.class, () -> service.guardar(WEEK, request(null, List.of(linea)), actor));
+        assertThrows(IllegalArgumentException.class, () -> service.guardar(WEEK, request(3L, List.of(linea)), actor));
         linea.setFechaInicio(WEEK.atStartOfDay());
         linea.setFechaFinal(WEEK.minusDays(1).atStartOfDay());
-        assertThrows(IllegalArgumentException.class, () -> service.guardar(WEEK, request(null, List.of(linea)), actor));
+        assertThrows(IllegalArgumentException.class, () -> service.guardar(WEEK, request(3L, List.of(linea)), actor));
         linea.setFechaFinal(WEEK.plusWeeks(1).atStartOfDay());
         when(semiRepo.findById("S1")).thenReturn(Optional.of(semi("S1")));
-        assertEquals(linea.getFechaFinal(), service.guardar(WEEK, request(null, List.of(linea)), actor)
+        assertEquals(linea.getFechaFinal(), service.guardar(WEEK, request(3L, List.of(linea)), actor)
                 .getPropuestas().get(0).getFechaFinal());
     }
 
@@ -169,6 +179,7 @@ class MpsFabricacionServiceTest {
 
     @Test
     void ordenesFiltranAntesDePaginarYExplicanFechaDeCreacionComoRespaldo() {
+        when(programaRepo.findByWeekStartDate(WEEK)).thenReturn(Optional.of(programa()));
         var orden = new OrdenFabricacion();
         orden.setOrdenFabricacionId(19L);
         orden.setSemiTerminado(semi("S1"));
@@ -179,6 +190,29 @@ class MpsFabricacionServiceTest {
         assertEquals(1, result.getTotalElements());
         assertTrue(result.getContent().get(0).isUsaFechaCreacion());
         assertEquals(orden.getFechaCreacion(), result.getContent().get(0).getFechaInicioSemana());
+    }
+
+    @Test
+    void ordenesPorEntregaConsultanPertenenciaAunqueLanzamientoEsteEnSemanaAnterior() {
+        var programa = programa(); programa.setModeloProgramacion(ModeloMpsFabricacion.LOTES_ENTREGA);
+        when(programaRepo.findByWeekStartDate(WEEK)).thenReturn(Optional.of(programa));
+        var orden = new OrdenFabricacion(); orden.setOrdenFabricacionId(19L); orden.setSemiTerminado(semi("S1"));
+        orden.setFechaLanzamiento(WEEK.minusDays(1).atStartOfDay());
+        when(ordenRepo.findPorProgramaEntrega(1L, 7, PageRequest.of(0, 20)))
+                .thenReturn(new PageImpl<>(List.of(orden), PageRequest.of(0, 20), 1));
+        var result = service.ordenes(WEEK, 0, 20, area());
+        assertEquals(19L, result.getContent().getFirst().getOrdenFabricacionId());
+        assertEquals(WEEK.minusDays(1).atStartOfDay(), result.getContent().getFirst().getFechaInicioSemana());
+        assertFalse(result.getContent().getFirst().isUsaFechaCreacion());
+        verify(ordenRepo).findPorProgramaEntrega(1L, 7, PageRequest.of(0, 20));
+        verify(ordenRepo, never()).findSemanaMps(any(), any(), any(), any());
+    }
+
+    @Test
+    void semanaSinProgramaNoAtribuyeOfManualesPorCoincidenciaDeFecha() {
+        var result = service.ordenes(WEEK, 0, 20, null);
+        assertTrue(result.isEmpty());
+        verifyNoInteractions(ordenRepo);
     }
 
     @Test
@@ -235,6 +269,7 @@ class MpsFabricacionServiceTest {
 
     private MpsFabricacionSemanal programa() {
         var p = new MpsFabricacionSemanal();
+        p.setModeloProgramacion(ModeloMpsFabricacion.LEGADO_INICIO);
         p.setId(1L);
         p.setWeekStartDate(WEEK);
         p.setVersion(3);

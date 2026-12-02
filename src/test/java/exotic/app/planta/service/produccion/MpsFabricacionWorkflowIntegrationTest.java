@@ -6,8 +6,11 @@ import exotic.app.planta.model.producto.manufacturing.snapshots.ManufacturingVer
 import exotic.app.planta.model.produccion.EstadoMpsSemanal;
 import exotic.app.planta.model.produccion.OrdenProduccion;
 import exotic.app.planta.model.produccion.dto.MpsFabricacionDTOs.*;
+import exotic.app.planta.model.produccion.dto.MpsFabricacionProgramacionDTOs.GuardarProgramacionRequest;
+import exotic.app.planta.model.produccion.dto.MpsFabricacionProgramacionDTOs.ItemRequest;
 import exotic.app.planta.model.produccion.fabricacion.MpsFabricacionDetalle;
 import exotic.app.planta.model.produccion.fabricacion.MpsFabricacionSemanal;
+import exotic.app.planta.model.produccion.fabricacion.ModeloMpsFabricacion;
 import exotic.app.planta.model.users.User;
 import exotic.app.planta.repo.inventarios.LoteRepo;
 import exotic.app.planta.repo.inventarios.TransaccionAlmacenHeaderRepo;
@@ -34,6 +37,7 @@ import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -49,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -57,7 +62,7 @@ import static org.mockito.Mockito.*;
 /**
  * PostgreSQL, Flyway, Hibernate y transacciones reales, sin iniciar la aplicacion.
  * Solo se simulan directivas y colaboradores de ejecucion/proyeccion documental.
- * El directorio temporal V1/V119/V120 construye exclusivamente este fixture;
+ * El directorio temporal V1 y V119–V137 construye exclusivamente este fixture;
  * no valida la configuracion operativa actual del perfil schema-v1.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -70,7 +75,24 @@ class MpsFabricacionWorkflowIntegrationTest {
     private static final String[] MIGRATIONS = {
             "db/migration-v1/V001__esquema_actual_consolidado.sql",
             "db/migration/V119__add_despeje_linea.sql",
-            "db/migration/V120__mps_of_independiente.sql"
+            "db/migration/V120__mps_of_independiente.sql",
+            "db/migration/V121__consumo_semiterminado_por_area.sql",
+            "db/migration/V122__support_multiple_despeje_templates.sql",
+            "db/migration/V123__permisos_personal.sql",
+            "db/migration/V124__add_lead_time_negociado_proveedor.sql",
+            "db/migration/V125__alcance_ejecucion_areas.sql",
+            "db/migration/V126__add_new_features_notification_days.sql",
+            "db/migration/V127__control_visitantes.sql",
+            "db/migration/V128__add_agent_assistant_usage.sql",
+            "db/migration/V129__add_lote_size_semiterminado.sql",
+            "db/migration/V130__motivo_visita_planta.sql",
+            "db/migration/V131__area_operativa_asociaciones.sql",
+            "db/migration/V132__add_codigo_lote_fabricacion_activo.sql",
+            "db/migration/V133__completar_lote_of_y_recursos.sql",
+            "db/migration/V134__reporte_produccion_etapa.sql",
+            "db/migration/V135__datos_ingreso_y_consentimiento_visitantes.sql",
+            "db/migration/V136__registro_visitante_salida.sql",
+            "db/migration/V137__mps_of_lotes_entrega.sql"
     };
     private static LocalContainerEntityManagerFactoryBean factory;
     private static EntityManagerFactory entityManagerFactory;
@@ -83,6 +105,7 @@ class MpsFabricacionWorkflowIntegrationTest {
     private MpsFabricacionSemanalRepo programaRepo;
     private MpsFabricacionObservacionRepo observacionRepo;
     private MpsFabricacionService programaService;
+    private MpsFabricacionProgramacionService programacionService;
     private MpsFabricacionEmisionService emisionService;
     private MpsFabricacionAprobacionService aprobacionService;
     private MpsFabricacionObservacionService observacionService;
@@ -165,6 +188,12 @@ class MpsFabricacionWorkflowIntegrationTest {
         programaService = transaccional(new MpsFabricacionService(
                 programaRepo, semiRepo, manufacturingRepo, ordenRepo, loteRepo, ordenService,
                 new ObjectMapper(), CLOCK, directivas, observacionRepo));
+        var programacion = new MpsFabricacionProgramacionService(programaRepo,
+                repositories.getRepository(MpsFabricacionItemRepo.class),
+                repositories.getRepository(MpsFabricacionDetalleRepo.class), semiRepo, ordenRepo,
+                ordenService, programaService, directivas, CLOCK);
+        ReflectionTestUtils.setField(programacion, "entityManager", em);
+        programacionService = transaccional(programacion);
         emisionService = transaccional(new MpsFabricacionEmisionService(programaRepo, programaService, ordenService, CLOCK));
         aprobacionService = transaccional(new MpsFabricacionAprobacionService(programaService, observacionRepo, CLOCK));
         observacionService = transaccional(new MpsFabricacionObservacionService(programaService, programaRepo, observacionRepo, CLOCK));
@@ -176,6 +205,50 @@ class MpsFabricacionWorkflowIntegrationTest {
             em.persist(user);
             return user;
         });
+    }
+
+    @Test
+    void tarjetaNominalEmiteTresOfYReintentoNoDuplicaAunqueInicioEsteEnSemanaAnterior() {
+        ProgramaResponse borrador = guardarTarjetaNominal();
+        var item = borrador.getItems().getFirst();
+        assertEquals(new BigDecimal("7.5000"), item.getCantidadTotal());
+        assertEquals(3, item.getLotes().size());
+        assertEquals(WEEK.minusDays(1).atStartOfDay(), item.getFechaInicio());
+        assertEquals(0, contar("orden_fabricacion"));
+        assertEquals(0, contar("lote"));
+        assertEquals(0, contar("movimientos"));
+        ProgramaResponse aprobado = aprobacionService.aprobar(WEEK, borrador.getVersion(), actor);
+        ProgramaResponse emitido = emisionService.emitir(WEEK, aprobado.getVersion(), actor);
+        List<Long> ids = emitido.getItems().getFirst().getLotes().stream().map(lote -> lote.getOrdenFabricacionId()).toList();
+        assertEquals(3, ids.stream().distinct().count());
+        assertTrue(ids.stream().allMatch(Objects::nonNull));
+        assertEquals(3, contar("orden_fabricacion"));
+        assertEquals(3, contar("lote"));
+        assertEquals(0, contar("movimientos"));
+        assertEquals(new BigDecimal("7.5000"), jdbc.queryForObject("SELECT sum(cantidad_planificada) FROM orden_fabricacion", BigDecimal.class));
+        assertEquals(ids, emisionService.emitir(WEEK, aprobado.getVersion(), actor).getItems().getFirst()
+                .getLotes().stream().map(lote -> lote.getOrdenFabricacionId()).toList());
+        var porPrograma = programaService.ordenes(WEEK, 0, 20, null);
+        assertEquals(3, porPrograma.getTotalElements());
+        assertTrue(porPrograma.getContent().stream().allMatch(of -> of.getFechaInicioSemana().equals(WEEK.minusDays(1).atStartOfDay())));
+        verify(operacionService, times(3)).inicializar(any(), isNull());
+    }
+
+    @Test
+    void falloEnSegundoLoteDeUnaTarjetaRevierteEmisionCompleta() {
+        ProgramaResponse borrador = guardarTarjetaNominal();
+        ProgramaResponse aprobado = aprobacionService.aprobar(WEEK, borrador.getVersion(), actor);
+        AtomicInteger operaciones = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (operaciones.incrementAndGet() == 2) throw new IllegalStateException("Fallo controlado en segunda OF");
+            return null;
+        }).when(operacionService).inicializar(any(), isNull());
+        assertThrows(IllegalStateException.class, () -> emisionService.emitir(WEEK, aprobado.getVersion(), actor));
+        assertEquals(2, operaciones.get());
+        assertEquals(0, contar("orden_fabricacion"));
+        assertEquals(0, contar("lote"));
+        assertEquals(3, contar("mps_fabricacion_detalle"));
+        assertEquals("APROBADO", jdbc.queryForObject("SELECT estado FROM mps_fabricacion_semanal", String.class));
     }
 
     @Test
@@ -292,6 +365,7 @@ class MpsFabricacionWorkflowIntegrationTest {
     private Programa preparar(EstadoMpsSemanal estado, boolean... conManufactura) {
         return Objects.requireNonNull(tx.execute(status -> {
             MpsFabricacionSemanal programa = new MpsFabricacionSemanal();
+            programa.setModeloProgramacion(ModeloMpsFabricacion.LEGADO_INICIO);
             programa.setWeekStartDate(WEEK);
             programa.setEstado(estado);
             programa.setCreadoEn(LocalDateTime.now(CLOCK));
@@ -331,6 +405,20 @@ class MpsFabricacionWorkflowIntegrationTest {
             return new Programa(programa.getId(), programa.getVersion(), programa.getDetalles().stream()
                     .map(MpsFabricacionDetalle::getId).toList());
         }));
+    }
+
+    private ProgramaResponse guardarTarjetaNominal() {
+        tx.executeWithoutResult(status -> {
+            SemiTerminado semi = new SemiTerminado(); semi.setProductoId("NOM-OF"); semi.setNombre("Base nominal fixture");
+            semi.setTipoUnidades("KG"); semi.setPrefijoLote("NOM"); semi.setRequiereOrdenFabricacion(true);
+            semi.setLoteSize(new BigDecimal("2.5000")); semi.setTiempoDiasFabricacion(1); em.persist(semi);
+            ManufacturingVersions version = new ManufacturingVersions(); version.setProducto(semi); version.setVersionNumber(1); em.persist(version);
+        });
+        ItemRequest item = new ItemRequest(); item.setSemiTerminadoId("NOM-OF"); item.setFechaEntrega(WEEK);
+        item.setNumeroLotes(3); item.setLoteSizeEsperado(new BigDecimal("2.5000"));
+        item.setTiempoDiasFabricacionEsperado(1); item.setUnidadMedidaEsperada("KG");
+        GuardarProgramacionRequest request = new GuardarProgramacionRequest(); request.setItems(List.of(item));
+        return programacionService.guardar(WEEK, request, actor);
     }
 
     private long contar(String tabla) {

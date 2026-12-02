@@ -333,6 +333,9 @@ public class ProductoManufacturingService {
 
     private void updateTypedFields(Producto producto, ProductoManufacturingDTO dto) {
         if (producto instanceof Terminado terminado) {
+            if (dto.getTiempoDiasFabricacion() != null) {
+                throw new IllegalArgumentException("El plazo de fabricación OF solo aplica a semiterminados.");
+            }
             if (dto.getLoteSize() != null) {
                 throw new IllegalArgumentException("El tamaño de lote OF solo aplica a semiterminados.");
             }
@@ -350,6 +353,13 @@ public class ProductoManufacturingService {
             throw new IllegalArgumentException("Solo los terminados pueden tener case pack");
         }
         SemiTerminado semiTerminado = (SemiTerminado) producto;
+        if (dto.isTiempoDiasFabricacionPresent()) {
+            Integer plazo = dto.getTiempoDiasFabricacion();
+            if (plazo != null && plazo < 0) {
+                throw new IllegalArgumentException("El plazo de fabricación OF debe ser un entero no negativo.");
+            }
+            semiTerminado.setTiempoDiasFabricacion(plazo);
+        }
         if (dto.isLoteSizePresent()) {
             BigDecimal loteSize = dto.getLoteSize();
             if (loteSize != null && (loteSize.signum() <= 0 || loteSize.scale() > 4
@@ -742,6 +752,7 @@ public class ProductoManufacturingService {
         } else if (producto instanceof SemiTerminado semiTerminado) {
             dto.setRequiereOrdenFabricacion(semiTerminado.isRequiereOrdenFabricacion());
             dto.setLoteSize(semiTerminado.getLoteSize());
+            dto.setTiempoDiasFabricacion(semiTerminado.getTiempoDiasFabricacion());
             dto.setPrefijoLote(semiTerminado.getPrefijoLote());
         }
 

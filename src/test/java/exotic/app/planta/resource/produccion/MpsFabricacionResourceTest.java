@@ -9,6 +9,7 @@ import exotic.app.planta.service.produccion.MpsFabricacionAprobacionService;
 import exotic.app.planta.service.produccion.MpsFabricacionObservacionService;
 import exotic.app.planta.service.produccion.MpsFabricacionEmisionService;
 import exotic.app.planta.service.produccion.MpsFabricacionAprobadoEditService;
+import exotic.app.planta.service.produccion.MpsFabricacionProgramacionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -42,6 +43,7 @@ class MpsFabricacionResourceTest {
     @Mock private MpsFabricacionObservacionService observacionService;
     @Mock private MpsFabricacionEmisionService emisionService;
     @Mock private MpsFabricacionAprobadoEditService editService;
+    @Mock private MpsFabricacionProgramacionService programacionService;
     @InjectMocks private MpsFabricacionResource resource;
     private MockMvc mvc;
     private final UsernamePasswordAuthenticationToken auth =
@@ -63,6 +65,45 @@ class MpsFabricacionResourceTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"version\":null,\"propuestas\":[]}"))
                 .andExpect(status().isOk());
         verify(service).guardar(any(), any(), any());
+    }
+
+    @Test
+    void programacionNominalTieneRutaPropiaYNoRecibeCantidadTotalDelCliente() throws Exception {
+        planner("PROGRAMACION_MPS_OF", 1);
+        mvc.perform(put("/api/produccion/mps-of/2026-12-07/programacion").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                            {"version":null,"items":[{"semiTerminadoId":"S1","fechaEntrega":"2026-12-07",
+                             "numeroLotes":3,"loteSizeEsperado":"2.5000","tiempoDiasFabricacionEsperado":1,
+                             "unidadMedidaEsperada":"KG"}]}
+                            """))
+                .andExpect(status().isOk());
+        verify(programacionService).guardar(eq(LocalDate.of(2026, 12, 7)),
+                argThat(request -> request.getItems().getFirst().getNumeroLotes() == 3
+                        && request.getItems().getFirst().getLoteSizeEsperado().toPlainString().equals("2.5000")), any());
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"3.5", "0", "-1", "1001"})
+    void lotesInvalidosSeRechazanAntesDelServicioNominal(String lotes) throws Exception {
+        mvc.perform(put("/api/produccion/mps-of/2026-12-07/programacion").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                            {"items":[{"semiTerminadoId":"S1","fechaEntrega":"2026-12-07","numeroLotes":%s}]}
+                            """.formatted(lotes)))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(programacionService);
+    }
+
+    @Test
+    void aprobadorNoGuardaProgramacionNiCambiosNominales() throws Exception {
+        planner("APROBACION_MPS_OF", 1);
+        mvc.perform(put("/api/produccion/mps-of/2026-12-07/programacion").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":7,\"items\":[]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/produccion/mps-of/2026-12-07/programacion/cambios").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":7,\"items\":[]}"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(programacionService);
     }
 
     @Test

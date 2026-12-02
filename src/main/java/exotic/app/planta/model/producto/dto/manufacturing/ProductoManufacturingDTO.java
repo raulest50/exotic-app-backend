@@ -4,11 +4,17 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -35,6 +41,10 @@ public class ProductoManufacturingDTO {
     private BigDecimal loteSize;
     @JsonIgnore
     private boolean loteSizePresent;
+    @JsonDeserialize(using = DiasFabricacionDeserializer.class)
+    private Integer tiempoDiasFabricacion;
+    @JsonIgnore
+    private boolean tiempoDiasFabricacionPresent;
     private Integer categoriaId;
     private String categoriaNombre;
     private Integer status;
@@ -49,5 +59,24 @@ public class ProductoManufacturingDTO {
         this.loteSize = loteSize;
         // Un cliente anterior que omite el campo no debe borrar el valor configurado.
         this.loteSizePresent = true;
+    }
+
+    @JsonSetter("tiempoDiasFabricacion")
+    public void setTiempoDiasFabricacion(Integer tiempoDiasFabricacion) {
+        this.tiempoDiasFabricacion = tiempoDiasFabricacion;
+        this.tiempoDiasFabricacionPresent = true;
+    }
+
+    /** Evita que Jackson trunque silenciosamente un plazo fraccionario. */
+    public static final class DiasFabricacionDeserializer extends StdDeserializer<Integer> {
+        public DiasFabricacionDeserializer() { super(Integer.class); }
+
+        @Override
+        public Integer deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            if (!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) {
+                return (Integer) context.handleUnexpectedToken(Integer.class, parser);
+            }
+            return parser.getIntValue();
+        }
     }
 }

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Min;
 import exotic.app.planta.model.producto.manufacturing.receta.Insumo;
 import exotic.app.planta.model.producto.manufacturing.procesos.ProcesoProduccionCompleto;
 import lombok.AllArgsConstructor;
@@ -39,6 +40,11 @@ public class SemiTerminado extends Producto{
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     @Column(name = "lote_size_of", precision = 18, scale = 4)
     private BigDecimal loteSize;
+
+    /** Plazo nominal OF en días calendario. Null: sin configurar; cero: entrega el mismo día. */
+    @Min(0)
+    @Column(name = "tiempo_dias_fabricacion_of")
+    private Integer tiempoDiasFabricacion;
 
     @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
     @JoinColumn(name = "output_producto_id")

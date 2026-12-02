@@ -39,6 +39,9 @@ public class MpsFabricacionSemanal {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private EstadoMpsSemanal estado = EstadoMpsSemanal.BORRADOR;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "modelo_programacion", nullable = false, length = 30)
+    private ModeloMpsFabricacion modeloProgramacion = ModeloMpsFabricacion.LOTES_ENTREGA;
     @Column(name = "revision_numero", nullable = false)
     private int revisionNumero = 1;
     @Column(name = "aprobado_por_username", length = 100)
@@ -53,4 +56,8 @@ public class MpsFabricacionSemanal {
     @OneToMany(mappedBy = "mps", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("posicion ASC")
     private List<MpsFabricacionDetalle> detalles = new ArrayList<>();
+
+    @OneToMany(mappedBy = "mps", cascade = CascadeType.ALL)
+    @OrderBy("posicion ASC")
+    private List<MpsFabricacionItem> items = new ArrayList<>();
 }

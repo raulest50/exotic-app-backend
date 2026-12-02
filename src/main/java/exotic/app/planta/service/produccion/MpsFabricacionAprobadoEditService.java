@@ -90,6 +90,7 @@ public class MpsFabricacionAprobadoEditService {
 
     private MpsFabricacionSemanal requirePrograma(LocalDate week, Long version) {
         MpsFabricacionSemanal programa = programaService.bloquear(week, version);
+        MpsFabricacionService.requireLegado(programa);
         if (programa.getEstado() != EstadoMpsSemanal.APROBADO && programa.getEstado() != EstadoMpsSemanal.CERRADO) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "La edicion por tanda aplica a MPS OF aprobado o emitido.");
         }

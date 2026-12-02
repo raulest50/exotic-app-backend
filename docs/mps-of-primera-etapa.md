@@ -1,5 +1,107 @@
 # MPS OF: programacion, aprobacion y emision independientes
 
+## Programacion por lotes y entrega: 2 de diciembre de 2026
+
+El nuevo modelo `LOTES_ENTREGA` replica el recorrido visual de programacion y
+aprobacion OP mediante componentes OF propios. La semana tiene seis columnas,
+de lunes a sabado, por fecha de entrega. El picker consulta exclusivamente
+semiterminados habilitados para OF y muestra las referencias incompletas sin
+permitir seleccionarlas.
+
+`SemiTerminado.loteSize` y el nuevo `tiempoDiasFabricacion` son parametros del
+semiterminado. El plazo se expresa en dias calendario: null significa sin
+configurar y cero permite lanzamiento y entrega el mismo dia. Ambos pueden
+dejarse incompletos en el catalogo, pero son obligatorios para una tarjeta
+nueva del MPS. Omitir el plazo desde un cliente anterior conserva su valor;
+enviarlo como null lo deja sin configurar.
+
+Una tarjeta `MpsFabricacionItem` conserva producto, unidad, nominal y plazo
+aplicados. Su numero entero de lotes produce ese numero de detalles, cada uno
+por la cantidad nominal y con un ordinal estable. El enlace detalle-OF sigue
+siendo unico. Por ejemplo, tres lotes de 2,5 kg generan tres OF de 2,5 kg,
+total 7,5 kg. Cambiar posteriormente el catalogo no recalcula las tarjetas
+guardadas. La cantidad real obtenida sigue perteneciendo a la ejecucion.
+
+El lanzamiento se calcula como entrega menos plazo, a las 00:00. Puede caer
+en domingo, en la semana anterior o en otro anio. La pertenencia al MPS se
+consulta por la relacion orden-detalle-tarjeta-programa; la liberacion
+operativa conserva su criterio por lanzamiento. La ventana de edicion se
+evalua respecto a entrega.
+
+Contratos propios bajo `/api/produccion/mps-of`:
+
+- `GET /semanas?anioSemana=...`: catalogo ISO y estados OF, sin crear semanas.
+- `GET /semiterminados`: busqueda NOMBRE/ID paginada, nominal, plazo y unidad.
+- `PUT /{week}/programacion`: guardado atomico del borrador por tarjetas.
+- `POST /{week}/programacion/cambios`: cambios atomicos APROBADO/CERRADO.
+
+Las escrituras envian version y lista activa deseada; el backend calcula
+cantidades y fechas. Los parametros esperados de altas detectan cambios del
+catalogo durante la seleccion. La reduccion cancela solo tandas elegibles en
+ordinal descendente; mover exige que sus tandas no tengan trabajo ni
+dispensaciones reales. Aumentar un programa CERRADO emite solo sus tandas
+nuevas. Las cantidades de las OF emitidas no se reescriben.
+
+`V137__mps_of_lotes_entrega.sql` agrega la agrupacion y el plazo. Marca como
+`LEGADO_INICIO` los programas anteriores. Por decision del usuario, reinicia
+vacios solo sus BORRADOR sin ninguna OF vinculada, incluso cancelada: retira
+detalles y observaciones, conserva cabecera/semana y aumenta version/revision.
+Los APROBADO/CERRADO y los borradores con OF se conservan. El marcador impide
+reiniciar otra vez los borradores nuevos. Esta migracion queda preparada en
+fuentes; su existencia no acredita aplicacion en una base de datos.
+
+El frontend OF no depende de `ProgProdSemanalTab`: calendario, selector,
+picker, observaciones, revision y PDF son propios. La consulta por area usa
+esa misma proyeccion en modo de solo lectura, respetando alcance y visibilidad.
+Los totales se presentan separados por unidad.
+
+La unicidad de la tarjeta activa se comprueba al terminar la transaccion.
+La restriccion diferible permite intercambiar fechas entre tarjetas del mismo
+semiterminado sin colisiones por el orden de escritura de Hibernate; no cambia
+sus identidades ni reutiliza ordinales cancelados.
+
+La comprobacion del Gaphor guardado no encontro un diagrama MPS aplicable.
+El usuario mantiene el modelo manualmente; no se modifico `ExoticApp.gaphor`.
+Si se incorpora este alcance al modelo, quedan por representar el agregado
+cabecera-tarjeta-detalle-OF y la composicion independiente del frontend OF
+(coordinador, adaptador, calendario, pickers, revision y PDF). No se verifico
+una sincronizacion posterior del modelo.
+Las secciones siguientes conservan antecedentes y verificaciones fechadas de
+noviembre: la cantidad libre y el calendario por inicio corresponden al
+modelo legado, no a las nuevas tarjetas por entrega.
+
+### Verificacion local de la implementacion (2 de diciembre de 2026)
+
+- `bun run lint` y `bun run vite build`: aprobados en frontend. El build
+  conserva el aviso de paquetes JavaScript grandes del proyecto.
+- `gradlew.bat build -x test`: aprobado con Java 21 y cache Gradle local.
+  Se excluyeron los `application*.properties` locales y se redirigio la salida
+  de build a un directorio temporal. No se inicio Spring ni se accedio a BD.
+- `gradlew.bat testClasses`: aprobada la compilacion de las pruebas preparadas;
+  no acredita su ejecucion.
+- `bun run typecheck`: aprobado en e2e, incluidos los dos contratos nuevos OF.
+- `bunx tsc --noEmit --project tsconfig.json`: la comprobacion global del
+  frontend informa 71 errores fuera de los archivos modificados (por ejemplo,
+  stories, Controles y Activos Fijos). No se declara aprobado ese chequeo.
+- Revision estatica de dependencias: 35 archivos alcanzables desde el modulo
+  OF, sin imports hacia `ProgProdSemanalTab`.
+- Recorrido manual sobre componentes reales y API ficticia en memoria:
+  selector/carrusel semanal, picker paginado con bandeja, nominal/plazo,
+  lotes enteros, guardado, aprobacion y vista de tres OF. Se revisaron vistas
+  de escritorio, 390x844 y 820x1180, sin desbordamiento horizontal de pagina.
+- PDF generado con el constructor de produccion y datos ficticios, renderizado
+  e inspeccionado en sus dos paginas: 3 x 2,5 kg, tres OF, total 7,5 kg y
+  entrega lunes con lanzamiento domingo. La captura automatizada de descarga
+  del navegador no concluyo; no acredita el recorrido completo de descarga.
+
+Se prepararon pruebas unitarias, contratos de navegador y pruebas PostgreSQL
+con Flyway/Testcontainers para las reglas, adopcion, rollback e idempotencia.
+No se ejecutaron suites ni recorridos mutantes con persistencia real, conforme
+al alcance de esta tarea. Quedan pendientes su ejecucion autorizada, la
+validacion de la migracion/Hibernate en PostgreSQL y las regresiones reales de
+OP y creacion manual OF. V137 no fue aplicada ni hubo despliegues. Los datos
+simulados y el renderizado del PDF no acreditan persistencia ni emision real.
+
 Actualizacion: 17 de noviembre de 2026. El flujo OF reproduce la dinamica de
 programacion y aprobacion OP, con planes, permisos y ordenes independientes.
 La base neutra y los demas semiterminados marcados para OF pueden fabricarse

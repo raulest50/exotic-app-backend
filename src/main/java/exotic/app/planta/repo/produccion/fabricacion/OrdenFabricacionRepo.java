@@ -20,6 +20,15 @@ import java.util.List;
 import java.util.Optional;
 
 public interface OrdenFabricacionRepo extends JpaRepository<OrdenFabricacion, Long> {
+    @EntityGraph(attributePaths={"semiTerminado"})
+    @Query("""
+        select o from OrdenFabricacion o join o.mpsFabricacionDetalle d join d.item i
+        where i.mps.id=:mpsId
+          and (:areaId is null or exists (select p.id from OrdenFabricacionOperacion p
+               where p.ordenFabricacion=o and p.areaOperativa.areaId=:areaId))
+        order by i.fechaEntrega,i.posicion,d.loteOrdinal,o.ordenFabricacionId
+        """)
+    Page<OrdenFabricacion> findPorProgramaEntrega(@Param("mpsId") Long mpsId,@Param("areaId") Integer areaId,Pageable pageable);
 
     @Query("select max(o.consecutivoLoteReservado) from OrdenFabricacion o where o.semiTerminado.productoId = :productoId")
     Long maxConsecutivoLote(@Param("productoId") String productoId);

@@ -2,6 +2,7 @@ package exotic.app.planta.resource.produccion;
 
 import exotic.app.planta.model.produccion.dto.MpsFabricacionDTOs.*;
 import exotic.app.planta.model.produccion.dto.OrdenFabricacionDTOs;
+import exotic.app.planta.model.produccion.dto.MpsFabricacionProgramacionDTOs.*;
 import exotic.app.planta.model.users.*;
 import exotic.app.planta.repo.usuarios.UserRepository;
 import exotic.app.planta.service.produccion.AreaMpsConsultaService;
@@ -31,6 +32,40 @@ public class MpsFabricacionResource {
     private final MpsFabricacionObservacionService observacionService;
     private final MpsFabricacionEmisionService emisionService;
     private final MpsFabricacionAprobadoEditService editService;
+    private final MpsFabricacionProgramacionService programacionService;
+
+    @GetMapping("/produccion/mps-of/semanas")
+    public List<SemanaResponse> semanas(Authentication auth,@RequestParam int anioSemana) {
+        requireAccess(auth,"PROGRAMACION_MPS_OF","APROBACION_MPS_OF");
+        return programacionService.semanas(anioSemana,null);
+    }
+
+    @GetMapping("/area-operativa-panel/mps-of/semanas")
+    public List<SemanaResponse> semanasOperativas(Authentication auth,@RequestParam int anioSemana) {
+        return programacionService.semanas(anioSemana,areaService.requireArea(requireUser(auth),true));
+    }
+
+    @GetMapping("/produccion/mps-of/semiterminados")
+    public Page<SemiterminadoOption> semiterminados(Authentication auth,
+            @RequestParam(defaultValue="") String search,@RequestParam(defaultValue="NOMBRE") String tipoBusqueda,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="10") int size) {
+        requireAccess(auth,"PROGRAMACION_MPS_OF","APROBACION_MPS_OF");
+        return programacionService.semiterminados(search,tipoBusqueda,page,size);
+    }
+
+    @PutMapping("/produccion/mps-of/{weekStartDate}/programacion")
+    public ProgramaResponse guardarProgramacion(Authentication auth,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate weekStartDate,
+            @Valid @RequestBody GuardarProgramacionRequest request) {
+        return programacionService.guardar(weekStartDate,request,requireAccess(auth,"PROGRAMACION_MPS_OF"));
+    }
+
+    @PostMapping("/produccion/mps-of/{weekStartDate}/programacion/cambios")
+    public ProgramaResponse guardarCambiosProgramacion(Authentication auth,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate weekStartDate,
+            @Valid @RequestBody GuardarProgramacionRequest request) {
+        return programacionService.guardarCambios(weekStartDate,request,requireAccess(auth,"PROGRAMACION_MPS_OF"));
+    }
 
     @GetMapping("/produccion/mps-of")
     public ProgramaResponse consultar(Authentication auth,

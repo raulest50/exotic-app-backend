@@ -14,6 +14,7 @@ public interface MpsFabricacionSemanalRepo extends JpaRepository<MpsFabricacionS
     Optional<MpsFabricacionSemanal> findByWeekStartDate(LocalDate weekStartDate);
 
     boolean existsByDetalles_SemiTerminado_ProductoId(String productoId);
+    java.util.List<MpsFabricacionSemanal> findByWeekStartDateBetweenOrderByWeekStartDate(LocalDate desde, LocalDate hasta);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from MpsFabricacionSemanal m where m.weekStartDate = :week")

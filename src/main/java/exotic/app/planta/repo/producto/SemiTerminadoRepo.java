@@ -15,6 +15,17 @@ import java.util.List;
 
 @Repository
 public interface SemiTerminadoRepo extends JpaRepository<SemiTerminado, String>, JpaSpecificationExecutor<SemiTerminado> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from SemiTerminado s where s.productoId = :id")
+    java.util.Optional<SemiTerminado> findByIdForMpsUpdate(@Param("id") String id);
+
+    @Query("""
+        select s from SemiTerminado s where s.requiereOrdenFabricacion=true
+        and (:search='' or (:tipo='ID' and lower(s.productoId) like lower(concat('%',:search,'%')))
+          or (:tipo='NOMBRE' and lower(s.nombre) like lower(concat('%',:search,'%'))))
+        order by lower(s.nombre),s.productoId
+        """)
+    Page<SemiTerminado> buscarPickerMps(@Param("search") String search,@Param("tipo") String tipo,Pageable pageable);
 
     interface CatalogoAreaProjection {
         String getProductoId();

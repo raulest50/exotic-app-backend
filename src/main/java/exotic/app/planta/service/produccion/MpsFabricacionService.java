@@ -10,6 +10,8 @@ import exotic.app.planta.model.produccion.EstadoMpsSemanalItem;
 import exotic.app.planta.model.produccion.EstadoMpsSemanalObservacion;
 import exotic.app.planta.model.produccion.dto.MpsFabricacionDTOs.*;
 import exotic.app.planta.model.produccion.dto.OrdenFabricacionDTOs;
+import exotic.app.planta.model.produccion.dto.MpsFabricacionProgramacionDTOs.ItemResponse;
+import exotic.app.planta.model.produccion.dto.MpsFabricacionProgramacionDTOs.LoteResponse;
 import exotic.app.planta.model.produccion.fabricacion.*;
 import exotic.app.planta.model.users.User;
 import exotic.app.planta.repo.inventarios.LoteRepo;
@@ -56,6 +58,10 @@ public class MpsFabricacionService {
     public ProgramaResponse guardar(LocalDate week, GuardarRequest request, User actor) {
         validarSemana(week);
         MpsFabricacionSemanal programa = programaRepo.findByWeekForUpdate(week).orElse(null);
+        if (programa == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Las semanas nuevas se programan por entrega y lotes nominales.");
+        }
+        requireLegado(programa);
         if (programa == null ? request.getVersion() != null
                 : !Objects.equals(request.getVersion(), programa.getVersion())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -150,6 +156,11 @@ public class MpsFabricacionService {
         validarSemana(week);
         if (page < 0 || size < 1 || size > 100) throw new IllegalArgumentException("Paginacion invalida (tamano de 1 a 100).");
         Integer areaId = soloRuta(area) ? area.getAreaId() : null;
+        MpsFabricacionSemanal programa = programaRepo.findByWeekStartDate(week).orElse(null);
+        if (programa == null) return org.springframework.data.domain.Page.empty(PageRequest.of(page,size));
+        if (programa.getModeloProgramacion() == ModeloMpsFabricacion.LOTES_ENTREGA) {
+            return ordenRepo.findPorProgramaEntrega(programa.getId(),areaId,PageRequest.of(page,size)).map(this::toOrdenResponse);
+        }
         return ordenRepo.findSemanaMps(week.atStartOfDay(), week.plusWeeks(1).atStartOfDay(), areaId,
                 PageRequest.of(page, size)).map(this::toOrdenResponse);
     }
@@ -164,8 +175,10 @@ public class MpsFabricacionService {
     ProgramaResponse toResponse(LocalDate week, MpsFabricacionSemanal programa, AreaOperativa area) {
         ProgramaResponse dto = new ProgramaResponse();
         dto.setWeekStartDate(week);
-        dto.setWeekEndDate(week.plusDays(6));
+        dto.setWeekEndDate(week.plusDays(5));
         if (programa == null) return dto;
+        dto.setModeloProgramacion(programa.getModeloProgramacion());
+        dto.setWeekEndDate(week.plusDays(programa.getModeloProgramacion()==ModeloMpsFabricacion.LEGADO_INICIO?6:5));
         dto.setId(programa.getId());
         dto.setVersion(programa.getVersion());
         dto.setActualizadoEn(programa.getActualizadoEn());
@@ -179,12 +192,60 @@ public class MpsFabricacionService {
         dto.setObservacionesPendientes(observacionRepo.countByMps_IdAndEstadoIn(programa.getId(),
                 List.of(EstadoMpsSemanalObservacion.ABIERTA, EstadoMpsSemanalObservacion.ATENDIDA)));
         Map<String, Boolean> visiblePorProducto = new HashMap<>();
+        if (programa.getModeloProgramacion()==ModeloMpsFabricacion.LOTES_ENTREGA) {
+            dto.setItems(programa.getItems().stream()
+                .filter(i -> !soloRuta(area) || i.getLotes().stream().anyMatch(d -> d.getOrdenFabricacion()!=null
+                    ? ordenRepo.perteneceAlArea(d.getOrdenFabricacion().getOrdenFabricacionId(),area.getAreaId())
+                    : visiblePorProducto.computeIfAbsent(i.getSemiTerminado().getProductoId(), ignored->pasaPorArea(i.getSemiTerminado(),area.getAreaId()))))
+                .sorted(Comparator.comparing(MpsFabricacionItem::getFechaEntrega).thenComparingInt(MpsFabricacionItem::getPosicion))
+                .map(i->toItemResponse(i,area)).toList());
+            return dto;
+        }
         dto.setPropuestas(programa.getDetalles().stream()
                 .filter(d -> !soloRuta(area) || visiblePorProducto.computeIfAbsent(d.getSemiTerminado().getProductoId(),
                         ignored -> pasaPorArea(d.getSemiTerminado(), area.getAreaId())))
                 .sorted(Comparator.comparingInt(MpsFabricacionDetalle::getPosicion))
                 .map(d -> toLineaResponse(d, area != null)).toList());
         return dto;
+    }
+
+    private ItemResponse toItemResponse(MpsFabricacionItem item,AreaOperativa area) {
+        ItemResponse dto=new ItemResponse();
+        dto.setId(item.getId()); dto.setSemiTerminadoId(item.getSemiTerminado().getProductoId());
+        dto.setSemiTerminadoNombre(item.getSemiTerminadoNombre()); dto.setUnidadMedida(item.getUnidadMedida());
+        dto.setLoteSizeAplicado(item.getLoteSizeAplicado()); dto.setTiempoDiasFabricacionAplicado(item.getTiempoDiasFabricacionAplicado());
+        dto.setFechaEntrega(item.getFechaEntrega()); dto.setFechaInicio(item.getFechaEntrega().minusDays(item.getTiempoDiasFabricacionAplicado()).atStartOfDay());
+        dto.setFechaFinal(item.getFechaEntrega().atStartOfDay()); dto.setEstado(item.getEstado()); dto.setObservaciones(item.getObservaciones());
+        List<MpsFabricacionDetalle> visibles=item.getLotes().stream().filter(d->!soloRuta(area) || (d.getOrdenFabricacion()!=null
+                ? ordenRepo.perteneceAlArea(d.getOrdenFabricacion().getOrdenFabricacionId(),area.getAreaId())
+                : pasaPorArea(item.getSemiTerminado(),area.getAreaId()))).toList();
+        dto.setNumeroLotes((int)visibles.stream().filter(d->d.getEstado()==EstadoMpsSemanalItem.ACTIVO).count());
+        dto.setCantidadTotal(item.getLoteSizeAplicado().multiply(java.math.BigDecimal.valueOf(dto.getNumeroLotes())));
+        dto.setLotes(visibles.stream().sorted(Comparator.comparing(MpsFabricacionDetalle::getLoteOrdinal)).map(d->{
+            LoteResponse lote=new LoteResponse(); lote.setId(d.getId()); lote.setLoteOrdinal(d.getLoteOrdinal());
+            lote.setCantidad(d.getCantidad()); lote.setEstado(d.getEstado());
+            OrdenFabricacion orden=d.getOrdenFabricacion();
+            if (orden!=null) {
+                lote.setOrdenFabricacionId(orden.getOrdenFabricacionId()); lote.setEstadoOrdenFabricacion(orden.getEstado().name());
+                lote.setLoteProvisional(orden.getConsecutivoLoteReservado()!=null && orden.getFechaFinal()==null);
+                loteRepo.findByOrdenFabricacion_OrdenFabricacionId(orden.getOrdenFabricacionId()).stream().findFirst().ifPresent(l->lote.setLote(l.getBatchNumber()));
+            }
+            boolean puede=d.getEstado()==EstadoMpsSemanalItem.ACTIVO && (orden==null || ordenService.esCancelable(orden));
+            lote.setCancelable(area==null && puede); lote.setMotivoBloqueo(!puede ? "Lote cancelado o con ejecución/dispensaciones reales." : area!=null ? "Consulta de solo lectura." : null);
+            return lote;
+        }).toList());
+        int protegidos=(int)visibles.stream().filter(d->d.getEstado()==EstadoMpsSemanalItem.ACTIVO && d.getOrdenFabricacion()!=null && !ordenService.esCancelable(d.getOrdenFabricacion())).count();
+        boolean ventana=item.getMps().getEstado()!=EstadoMpsSemanal.BORRADOR || dentroVentana(item.getFechaEntrega().atStartOfDay());
+        boolean activo=item.getEstado()==EstadoMpsSemanalItem.ACTIVO;
+        dto.setMinimoLotes(protegidos); dto.setEditable(area==null && activo && ventana);
+        dto.setCancelable(dto.isEditable() && protegidos==0); dto.setPuedeMover(dto.isCancelable()); dto.setPuedeEditarObservaciones(dto.isCancelable());
+        dto.setMotivoBloqueo(area!=null?"Consulta operativa de solo lectura.":!activo?"Tarjeta cancelada.":!ventana?"La entrega está fuera de la ventana de edición.":protegidos>0?"Algunas OF tienen ejecución o dispensaciones reales.":null);
+        return dto;
+    }
+
+    static void requireLegado(MpsFabricacionSemanal programa) {
+        if (programa.getModeloProgramacion()!=ModeloMpsFabricacion.LEGADO_INICIO)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Este programa se edita por tarjetas y lotes nominales, no por tandas libres.");
     }
 
     private boolean pasaPorArea(SemiTerminado semi, int areaId) {
