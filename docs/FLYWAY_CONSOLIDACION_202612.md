@@ -6,6 +6,12 @@ los cambios concurrentes de visitantes no pertenecen al corte. Los incrementos
 posteriores de esta linea seran nuevas migraciones V002 y siguientes; no se
 copiaran automaticamente migraciones de otras lineas.
 
+El manifiesto `docs/flyway/consolidacion-v1-202612.manifest.json` registra la
+evidencia disponible al preparar la raiz. Los resultados posteriores de CI y
+la adopcion real se registran en el repositorio de deployment,
+`docs/operations/mps-of-migrations-2026-12-03.md`; no se modifica una raiz
+publicada para actualizar su estado operativo.
+
 La instalacion nueva ejecuta
 `db/migration-v1-202612/V001__esquema_actual_consolidado_202612.sql`. La adopcion
 de staging conserva las tablas de negocio y registra una baseline V1 solamente

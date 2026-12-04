@@ -75,6 +75,15 @@ Estas instrucciones aplican a todo el repositorio `exotic-app-backend`.
 - Las migraciones nuevas van en `src/main/resources/db/migration` siguiendo la
   numeración existente (`V<n>__descripcion.sql`). No renumerar ni editar una
   migración ya aplicada: añadir una nueva.
+  Esta regla corresponde a la línea histórica, que se conserva para producción.
+  El corte consolidado de staging es V137 y su ubicación independiente es
+  `src/main/resources/db/migration-v1-202612`, perfil `schema-v1-202612`.
+  Sus próximos incrementos serán V002, V003, etc.; no copiar ni renumerar SQL
+  histórico automáticamente. Consultar `docs/FLYWAY_CONSOLIDACION_202612.md`
+  y la evidencia de deployment antes de elegir la línea de un cambio.
+  Un cambio que todavía deba funcionar en ambas líneas requiere incrementos
+  equivalentes revisados para cada una y su ensayo/admisión de deployment.
+  La V138 local de visitantes no pertenece a la raíz consolidada V137.
 - Los archivos `fix-*.sql` de la raíz son parches locales de checksum, están
   ignorados por Git y no deben commitearse.
 
