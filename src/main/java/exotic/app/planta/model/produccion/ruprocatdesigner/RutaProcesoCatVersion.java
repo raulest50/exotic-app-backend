@@ -29,6 +29,10 @@ public class RutaProcesoCatVersion {
     @Column(name = "version_number", nullable = false)
     private Integer versionNumber;
 
+    /** NULL conserva las reglas legadas del area; 1 adopta los roles por etapa. */
+    @Column(name = "roles_schema_version", updatable = false)
+    private Integer rolesSchemaVersion;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "estado", nullable = false, length = 20)
     private Estado estado;

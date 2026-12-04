@@ -64,6 +64,11 @@ public class OrdenProduccion {
     @Column(name = "requerimientos_materiales_json", columnDefinition = "TEXT", updatable = false)
     private String requerimientosMaterialesJson;
 
+    /** Decision operativa por nodo congelada antes del primer persist. NULL mantiene legados. */
+    @JsonIgnore
+    @Column(name = "configuracion_ruta_op_json", columnDefinition = "TEXT", updatable = false)
+    private String configuracionRutaOpJson;
+
     @JsonIgnore
     @ManyToOne(fetch = FetchType.LAZY, optional = true)
     @JoinColumn(name = "jornada_laboral_version_id")

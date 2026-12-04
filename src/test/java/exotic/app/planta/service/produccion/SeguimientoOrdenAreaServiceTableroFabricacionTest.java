@@ -1,5 +1,7 @@
 package exotic.app.planta.service.produccion;
 
+import exotic.app.planta.model.inventarios.Movimiento;
+import exotic.app.planta.model.inventarios.TransaccionAlmacen;
 import exotic.app.planta.model.organizacion.AreaOperativa;
 import exotic.app.planta.model.producto.Categoria;
 import exotic.app.planta.model.producto.SemiTerminado;
@@ -7,6 +9,7 @@ import exotic.app.planta.model.producto.Terminado;
 import exotic.app.planta.model.produccion.ActorTipoEventoSeguimiento;
 import exotic.app.planta.model.produccion.EstadoSeguimientoOrdenArea;
 import exotic.app.planta.model.produccion.OrdenProduccion;
+import exotic.app.planta.model.produccion.PoliticaDispensacionInicio;
 import exotic.app.planta.model.produccion.SeguimientoOrdenArea;
 import exotic.app.planta.model.produccion.SeguimientoOrdenAreaEvento;
 import exotic.app.planta.model.produccion.TipoEventoSeguimiento;
@@ -51,6 +54,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -79,6 +83,9 @@ class SeguimientoOrdenAreaServiceTableroFabricacionTest {
     private OrdenProduccionRepo ordenProduccionRepo;
     private UserRepository userRepository;
     private ReporteProduccionEtapaService reporteEtapaService;
+    private MaterialRequirementSnapshotService snapshotService;
+    private TransaccionAlmacenRepo movimientoRepo;
+    private RutaProcesoOpPreparacionService preparacionService;
     private SeguimientoOrdenAreaService service;
 
     @BeforeEach
@@ -92,6 +99,9 @@ class SeguimientoOrdenAreaServiceTableroFabricacionTest {
         ordenProduccionRepo = mock(OrdenProduccionRepo.class);
         userRepository = mock(UserRepository.class);
         reporteEtapaService = mock(ReporteProduccionEtapaService.class);
+        snapshotService = mock(MaterialRequirementSnapshotService.class);
+        movimientoRepo = mock(TransaccionAlmacenRepo.class);
+        preparacionService = mock(RutaProcesoOpPreparacionService.class);
         service = new SeguimientoOrdenAreaService(
                 seguimientoRepo,
                 seguimientoEventoRepo,
@@ -112,10 +122,11 @@ class SeguimientoOrdenAreaServiceTableroFabricacionTest {
                         ZoneId.of("America/Bogota")
                 ),
                 ordenProduccionRepo,
-                mock(TransaccionAlmacenRepo.class),
-                mock(MaterialRequirementSnapshotService.class),
+                movimientoRepo,
+                snapshotService,
                 mock(EntityManager.class),
-                reporteEtapaService
+                reporteEtapaService,
+                preparacionService
         );
 
         when(seguimientoRepo.findTableroActivosByResponsableUserId(USER_ID, ACTIVE_STATES))
@@ -409,6 +420,91 @@ class SeguimientoOrdenAreaServiceTableroFabricacionTest {
                     assertThat(evento.getEventoRevertido()).isSameAs(eventoOmision);
                 });
     }
+
+    @Test
+    void noBloqueantePermiteIniciarPeroNoCompletarSinPickingEnUnaOpNueva() {
+        CierreFixture fixture = cierre(true, EstadoSeguimientoOrdenArea.ESPERA);
+
+        service.reportarEnProceso(80, 12, USER_ID, "Inicio permitido por politica");
+
+        assertThat(fixture.paso().getEstadoEnum()).isEqualTo(EstadoSeguimientoOrdenArea.EN_PROCESO);
+        verify(snapshotService, never()).requerimientosEtapa(any(), any());
+        assertThatThrownBy(() -> service.reportarCompletado(80, 12, USER_ID, "Fin", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("completar").hasMessageContaining("S1");
+        assertThat(fixture.paso().getEstadoEnum()).isEqualTo(EstadoSeguimientoOrdenArea.EN_PROCESO);
+    }
+
+    @Test
+    void cierreNuevoAceptaElPickingCompletoSinDependerDeLaPoliticaDeInicio() {
+        CierreFixture fixture = cierre(true, EstadoSeguimientoOrdenArea.EN_PROCESO);
+        when(movimientoRepo.findDispensadoPorArea(80, 12, TransaccionAlmacen.TipoEntidadCausante.OD,
+                Movimiento.TipoMovimiento.DISPENSACION))
+                .thenReturn(java.util.Collections.singletonList(new Object[]{"S1", 10.0}));
+
+        service.reportarCompletado(80, 12, USER_ID, "Consumo registrado", null);
+
+        assertThat(fixture.paso().getEstadoEnum()).isEqualTo(EstadoSeguimientoOrdenArea.COMPLETADO);
+    }
+
+    @Test
+    void correccionAdministrativaNoEvadeElPickingPendienteDeUnaOpNueva() {
+        CierreFixture fixture = cierre(true, EstadoSeguimientoOrdenArea.EN_PROCESO);
+        when(seguimientoRepo.findOrdenIdById(fixture.paso().getId())).thenReturn(Optional.of(80));
+        when(seguimientoRepo.findByIdForUpdate(fixture.paso().getId())).thenReturn(Optional.of(fixture.paso()));
+
+        assertThatThrownBy(() -> service.corregirEstadoAdministrativamente(12, fixture.paso().getId(),
+                SeguimientoOrdenArea.ESTADO_EN_PROCESO, SeguimientoOrdenArea.ESTADO_COMPLETADO,
+                USER_ID, "Intento de cierre administrativo"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("S1");
+
+        assertThat(fixture.paso().getEstadoEnum()).isEqualTo(EstadoSeguimientoOrdenArea.EN_PROCESO);
+        verify(seguimientoEventoRepo, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void unaOpAnteriorConSnapshotMaterialNoRecibeRetroactivamenteElNuevoBloqueoDeCierre() {
+        CierreFixture fixture = cierre(false, EstadoSeguimientoOrdenArea.EN_PROCESO);
+
+        service.reportarCompletado(80, 12, USER_ID, "Comportamiento historico", null);
+
+        assertThat(fixture.paso().getEstadoEnum()).isEqualTo(EstadoSeguimientoOrdenArea.COMPLETADO);
+        assertThat(fixture.orden().getRequerimientosMaterialesJson()).isNotNull();
+        assertThat(fixture.orden().getConfiguracionRutaOpJson()).isNull();
+        verify(snapshotService, never()).requerimientosEtapa(any(), any());
+    }
+
+    private CierreFixture cierre(boolean nueva, EstadoSeguimientoOrdenArea estado) {
+        OrdenProduccion orden = ordenProduccion();
+        orden.setPoliticaDispensacionInicio(PoliticaDispensacionInicio.NO_BLOQUEANTE);
+        orden.setRequerimientosMaterialesJson("[]");
+        if (nueva) orden.setConfiguracionRutaOpJson("{\"schemaVersion\":1}");
+        User actor = new User(); actor.setId(USER_ID); actor.setUsername("responsable-cierre");
+        SeguimientoOrdenArea consumidor = paso(orden, 2L, 12, true, estado);
+        consumidor.getAreaOperativa().setResponsableArea(actor);
+        consumidor.setConfiguracionReporteProduccion(new Configuracion(false, List.of()));
+        RutaProcesoNode almacen = nodo(1L, -1, AreaOperativa.AlcanceEjecucion.AMBOS);
+        RutaProcesoNode finalOp = nodo(3L, 14, AreaOperativa.AlcanceEjecucion.AMBOS);
+        ruta(orden, List.of(almacen, consumidor.getRutaProcesoNode(), finalOp),
+                conexion(almacen, consumidor.getRutaProcesoNode()), conexion(consumidor.getRutaProcesoNode(), finalOp));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(actor));
+        when(ordenProduccionRepo.findByIdForUpdate(80)).thenReturn(Optional.of(orden));
+        when(seguimientoRepo.findByOrdenProduccion_OrdenIdAndAreaOperativa_AreaIdAndEstado(80, 12,
+                SeguimientoOrdenArea.ESTADO_ESPERA)).thenReturn(Optional.of(consumidor));
+        when(seguimientoRepo.findByOrdenProduccion_OrdenIdAndAreaOperativa_AreaIdAndEstado(80, 12,
+                SeguimientoOrdenArea.ESTADO_EN_PROCESO)).thenReturn(Optional.of(consumidor));
+        when(preparacionService.usaRolesPorEtapa(orden)).thenReturn(nueva);
+        when(preparacionService.decision(orden, consumidor.getRutaProcesoNode())).thenReturn(
+                new RutaProcesoOpPreparacionService.DecisionNodo(2L, "consumidor", 12, true,
+                        "CONSUMO_REQUERIDO", List.of(), List.of("S1"), List.of()));
+        when(snapshotService.requerimientosEtapa(orden, 2L)).thenReturn(List.of(
+                new MaterialRequirementSnapshotService.RequirementView("S1", "Base", "SEMITERMINADO", "KG",
+                        true, false, BigDecimal.TEN, 2L, 12)));
+        when(reporteEtapaService.validar(consumidor.getConfiguracionReporteProduccion(), null, null)).thenReturn(List.of());
+        return new CierreFixture(orden, consumidor);
+    }
+
+    private record CierreFixture(OrdenProduccion orden, SeguimientoOrdenArea paso) {}
 
     private static OrdenProduccion ordenProduccion() {
         Categoria categoria = new Categoria();

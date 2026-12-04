@@ -44,6 +44,32 @@ public final class VisitanteDTOs {
     public record Confirmacion(Instant fechaRegistro) {
     }
 
+    public record Configuracion(long version, boolean habilitado, String responsable, String contacto,
+                                String telefono, String politicaTexto, Instant actualizadoEn, String actualizadoPor) { }
+
+    public record GuardarConfiguracionRequest(long version, boolean habilitado, String responsable,
+                                             String contacto, String telefono, String politicaTexto) {
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public static GuardarConfiguracionRequest fromJson(JsonNode payload) {
+            if (payload == null || !payload.isObject() || payload.size() != 6
+                    || !payload.has("version") || !payload.get("version").isIntegralNumber()
+                    || !payload.get("version").canConvertToLong() || payload.get("version").longValue() < 0
+                    || !payload.has("habilitado") || !payload.get("habilitado").isBoolean()
+                    || !esTexto(payload, "responsable") || !esTexto(payload, "contacto")
+                    || !esTexto(payload, "telefono") || !esTexto(payload, "politicaTexto")) {
+                throw new IllegalArgumentException("Configuracion invalida.");
+            }
+            return new GuardarConfiguracionRequest(payload.get("version").longValue(),
+                    payload.get("habilitado").booleanValue(), payload.get("responsable").textValue(),
+                    payload.get("contacto").textValue(), payload.get("telefono").textValue(),
+                    payload.get("politicaTexto").textValue());
+        }
+
+        private static boolean esTexto(JsonNode payload, String nombre) {
+            return payload.has(nombre) && payload.get(nombre).isTextual();
+        }
+    }
+
     public record RegistrarSalidaRequest(String fechaSalida) {
         @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
         public static RegistrarSalidaRequest fromJson(JsonNode payload) {

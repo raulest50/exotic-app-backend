@@ -7,8 +7,10 @@ import exotic.app.planta.model.organizacion.AreaOperativa;
 import exotic.app.planta.model.produccion.OrdenProduccion;
 import exotic.app.planta.model.produccion.batchrecord.BatchRecord;
 import exotic.app.planta.model.produccion.ruprocatdesigner.RutaProcesoCatVersion;
+import exotic.app.planta.model.produccion.ruprocatdesigner.RutaProcesoEdge;
 import exotic.app.planta.model.produccion.ruprocatdesigner.RutaProcesoNode;
 import exotic.app.planta.model.producto.*;
+import exotic.app.planta.model.producto.manufacturing.procesos.ProcesoProduccion;
 import exotic.app.planta.model.producto.manufacturing.snapshots.ManufacturingVersions;
 import exotic.app.planta.model.users.User;
 import exotic.app.planta.repo.controles.*;
@@ -111,9 +113,7 @@ class BatchRecordProductoProxyTest {
         Producto cajaProxy = proxy(caja);
         ProductoRepo productos = mock(ProductoRepo.class);
         when(productos.findById("CAJA")).thenReturn(Optional.of(cajaProxy));
-        MaterialRequirementSnapshotService service = new MaterialRequirementSnapshotService(
-                productos, mock(ManufacturingVersionRepo.class), new ObjectMapper(),
-                mock(RutaProcesoCatVersionRepo.class));
+        MaterialRequirementSnapshotService service = snapshotService(productos, mock(ManufacturingVersionRepo.class));
 
         var requirements = service.leer(service.construirJson(proxy(terminado), version, BigDecimal.TEN));
 
@@ -166,6 +166,175 @@ class BatchRecordProductoProxyTest {
         assertNull(fixture.orden().getRequerimientosMaterialesJson());
     }
 
+    @Test
+    void freepassDependeDeLaDemandaDeCadaOpAunqueCompartanCategoriaYRuta() {
+        RolesFixture conDemanda = roles(true);
+        RolesFixture sinDemanda = roles(false);
+        sinDemanda.orden().getProducto().setProductoId("OTRO-TERMINADO");
+
+        conDemanda.service().congelarParaOrdenProduccion(conDemanda.orden());
+        sinDemanda.service().congelarParaOrdenProduccion(sinDemanda.orden());
+
+        assertFalse(conDemanda.preparacion().decision(conDemanda.orden(), conDemanda.productor()).aplicaEjecucionOp());
+        assertTrue(sinDemanda.preparacion().decision(sinDemanda.orden(), sinDemanda.productor()).aplicaEjecucionOp());
+        assertTrue(conDemanda.preparacion().decision(conDemanda.orden(), conDemanda.consumidor()).aplicaEjecucionOp());
+        assertEquals(List.of("S1"), conDemanda.preparacion()
+                .decision(conDemanda.orden(), conDemanda.productor()).producidosRequeridos());
+    }
+
+    @Test
+    void producirOtroSemiterminadoNoOmiteElConsumoRealDeLaMismaEtapa() {
+        RolesFixture fixture = roles(true);
+        SemiTerminado entrada = semiterminado("S2", true);
+        fixture.productor().getSemiterminadosConsumidos().add(entrada);
+        fixture.version().setInsumosJson("""
+                [{"productoId":"S1","cantidadRequerida":1.25},
+                 {"productoId":"S2","cantidadRequerida":0.5}]
+                """);
+        when(fixture.productos().findById("S2")).thenReturn(Optional.of(entrada));
+
+        fixture.service().congelarParaOrdenProduccion(fixture.orden());
+
+        var decision = fixture.preparacion().decision(fixture.orden(), fixture.productor());
+        assertTrue(decision.aplicaEjecucionOp());
+        assertEquals(List.of("S2"), decision.consumosRequeridos());
+        var entradas = fixture.service().requerimientosEtapa(fixture.orden(), fixture.productor().getId());
+        assertEquals("S2", entradas.getFirst().productoId());
+        assertEquals(0, new BigDecimal("5").compareTo(entradas.getFirst().cantidad()));
+    }
+
+    @Test
+    void elTrabajoDeUnSemiterminadoIntegradoMantieneLaEtapaOpAplicable() {
+        RolesFixture fixture = roles(true);
+        SemiTerminado integrado = semiterminado("INTEGRADO", false);
+        ManufacturingVersions versionIntegrada = manufactura(integrado, 92L, 12, 22, "[]");
+        fixture.version().setInsumosJson("""
+                [{"productoId":"S1","cantidadRequerida":1.25},
+                 {"productoId":"INTEGRADO","cantidadRequerida":1}]
+                """);
+        when(fixture.productos().findById("INTEGRADO")).thenReturn(Optional.of(integrado));
+        when(fixture.versiones().findTopByProductoOrderByVersionNumberDesc(integrado))
+                .thenReturn(Optional.of(versionIntegrada));
+
+        fixture.service().congelarParaOrdenProduccion(fixture.orden());
+
+        var decision = fixture.preparacion().decision(fixture.orden(), fixture.productor());
+        assertTrue(decision.aplicaEjecucionOp());
+        assertEquals("INTEGRADO", decision.trabajosOp().getFirst().productoId());
+        assertTrue(fixture.service().leer(fixture.orden().getRequerimientosMaterialesJson()).stream()
+                .noneMatch(req -> req.productoId().equals("INTEGRADO")));
+    }
+
+    @Test
+    void noAtribuyeALaOpLosInsumosInternosDeUnaOfIndependiente() {
+        RolesFixture fixture = roles(false);
+        SemiTerminado entradaOf = semiterminado("BASE-OF", true);
+        fixture.consumidor().getSemiterminadosConsumidos().clear();
+        fixture.consumidor().getSemiterminadosConsumidos().add(entradaOf);
+        fixture.version().setInsumosJson("[{\"productoId\":\"BASE-OF\",\"cantidadRequerida\":2}]");
+        when(fixture.productos().findById("BASE-OF")).thenReturn(Optional.of(entradaOf));
+
+        fixture.service().congelarParaOrdenProduccion(fixture.orden());
+
+        assertTrue(fixture.preparacion().decision(fixture.orden(), fixture.productor()).aplicaEjecucionOp());
+        assertEquals("BASE-OF", fixture.service().requerimientosEtapa(
+                fixture.orden(), fixture.consumidor().getId()).getFirst().productoId());
+        verifyNoInteractions(fixture.versiones());
+    }
+
+    @Test
+    void laDecisionDeLaOpNoSeRecalculaAlCambiarRolesORecetaDespuesDeEmitir() {
+        RolesFixture fixture = roles(true);
+        fixture.service().congelarParaOrdenProduccion(fixture.orden());
+        String congelado = fixture.orden().getConfiguracionRutaOpJson();
+        fixture.orden().setOrdenId(77);
+        fixture.productor().getSemiterminadosProducidos().clear();
+        fixture.version().setInsumosJson("[]");
+
+        assertFalse(fixture.preparacion().decision(fixture.orden(), fixture.productor()).aplicaEjecucionOp());
+        assertThrows(IllegalStateException.class,
+                () -> fixture.service().congelarParaOrdenProduccion(fixture.orden()));
+        assertEquals(congelado, fixture.orden().getConfiguracionRutaOpJson());
+    }
+
+    @Test
+    void unGrafoQueNoIdentificaElProcesoOpImpideEmitirSinCongelarDecisionesParciales() {
+        RolesFixture fixture = roles(true);
+        fixture.finalOp().getProcesoProduccion().setProcesoId(999);
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> fixture.service().congelarParaOrdenProduccion(fixture.orden()));
+
+        assertTrue(error.getMessage().contains("proceso"));
+        assertNull(fixture.orden().getConfiguracionRutaOpJson());
+    }
+
+    private RolesFixture roles(boolean requiereFisico) {
+        Terminado terminado = terminado();
+        terminado.setTipoUnidades("U");
+        terminado.setNombre("Terminado de prueba");
+        Categoria categoria = new Categoria(); categoria.setCategoriaId(7); terminado.setCategoria(categoria);
+        SemiTerminado semi = semiterminado("S1", true);
+        ProductoRepo productos = mock(ProductoRepo.class);
+        ManufacturingVersionRepo versiones = mock(ManufacturingVersionRepo.class);
+        when(productos.findById("S1")).thenReturn(Optional.of(semi));
+        ManufacturingVersions version = manufactura(terminado, 91L, 14, 24,
+                requiereFisico ? "[{\"productoId\":\"S1\",\"cantidadRequerida\":1.25}]" : "[]");
+        RutaProcesoCatVersion ruta = new RutaProcesoCatVersion(); ruta.setId(31L); ruta.setRolesSchemaVersion(1);
+        RutaProcesoNode almacen = nodoRol(100L, -1, null, ruta);
+        RutaProcesoNode productor = nodoRol(101L, 12, 22, ruta);
+        RutaProcesoNode consumidor = nodoRol(102L, 13, 23, ruta);
+        RutaProcesoNode finalOp = nodoRol(103L, 14, 24, ruta);
+        productor.getSemiterminadosProducidos().add(semi);
+        consumidor.getSemiterminadosConsumidos().add(semi);
+        ruta.getNodes().addAll(List.of(almacen, productor, consumidor, finalOp));
+        for (int index = 0; index < 3; index++) {
+            RutaProcesoEdge edge = new RutaProcesoEdge(); edge.setSourceNode(ruta.getNodes().get(index));
+            edge.setTargetNode(ruta.getNodes().get(index + 1)); edge.setRutaProcesoCatVersion(ruta);
+            ruta.getEdges().add(edge);
+        }
+        OrdenProduccion orden = new OrdenProduccion(); orden.setProducto(terminado); orden.setManufacturingVersion(version);
+        orden.setRutaProcesoCatVersion(ruta); orden.setCantidadProducir(10);
+        RutaProcesoOpPreparacionService preparacion = new RutaProcesoOpPreparacionService(productos, versiones, new ObjectMapper());
+        MaterialRequirementSnapshotService service = new MaterialRequirementSnapshotService(productos, versiones,
+                new ObjectMapper(), mock(RutaProcesoCatVersionRepo.class), preparacion);
+        return new RolesFixture(service, preparacion, orden, productor, consumidor, finalOp, version, productos, versiones);
+    }
+
+    private static RutaProcesoNode nodoRol(Long id, int areaId, Integer procesoId, RutaProcesoCatVersion ruta) {
+        AreaOperativa area = new AreaOperativa(); area.setAreaId(areaId);
+        RutaProcesoNode nodo = new RutaProcesoNode(); nodo.setId(id); nodo.setFrontendId("n-" + id);
+        nodo.setAreaOperativa(area); nodo.setRutaProcesoCatVersion(ruta);
+        if (procesoId != null) { ProcesoProduccion proceso = new ProcesoProduccion(); proceso.setProcesoId(procesoId); nodo.setProcesoProduccion(proceso); }
+        return nodo;
+    }
+
+    private static SemiTerminado semiterminado(String id, boolean requiereOf) {
+        SemiTerminado semi = new SemiTerminado(); semi.setProductoId(id); semi.setNombre(id); semi.setTipoUnidades("KG");
+        semi.setRequiereOrdenFabricacion(requiereOf); semi.setInventareable(requiereOf); return semi;
+    }
+
+    private static ManufacturingVersions manufactura(Producto producto, Long id, int areaId, int procesoId, String insumos) {
+        ManufacturingVersions version = new ManufacturingVersions(); version.setId(id); version.setProducto(producto);
+        version.setInsumosJson(insumos);
+        version.setProcesoProduccionJson("""
+                {"nodes":[{"frontendId":"operacion","nodeType":"PROCESO","areaOperativaId":%d,"procesoId":%d},
+                  {"frontendId":"salida","nodeType":"TARGET"}],
+                 "edges":[{"sourceFrontendId":"operacion","targetFrontendId":"salida"}]}
+                """.formatted(areaId, procesoId));
+        return version;
+    }
+
+    private static MaterialRequirementSnapshotService snapshotService(ProductoRepo productos, ManufacturingVersionRepo versiones) {
+        return new MaterialRequirementSnapshotService(productos, versiones, new ObjectMapper(), mock(RutaProcesoCatVersionRepo.class),
+                new RutaProcesoOpPreparacionService(productos, versiones, new ObjectMapper()));
+    }
+
+    private record RolesFixture(MaterialRequirementSnapshotService service, RutaProcesoOpPreparacionService preparacion,
+                                OrdenProduccion orden, RutaProcesoNode productor, RutaProcesoNode consumidor,
+                                RutaProcesoNode finalOp, ManufacturingVersions version, ProductoRepo productos,
+                                ManufacturingVersionRepo versiones) {}
+
     private OperativoFixture operativo(boolean asignar) {
         Terminado terminado = terminado();
         terminado.setTipoUnidades("U");
@@ -180,9 +349,7 @@ class BatchRecordProductoProxyTest {
         ProductoRepo productos = mock(ProductoRepo.class);
         when(productos.findById("S1")).thenReturn(Optional.of(semi));
         when(productos.findById("M1")).thenReturn(Optional.of(material));
-        MaterialRequirementSnapshotService service = new MaterialRequirementSnapshotService(
-                productos, mock(ManufacturingVersionRepo.class), new ObjectMapper(),
-                mock(RutaProcesoCatVersionRepo.class));
+        MaterialRequirementSnapshotService service = snapshotService(productos, mock(ManufacturingVersionRepo.class));
         ManufacturingVersions version = new ManufacturingVersions();
         version.setProducto(terminado);
         version.setInsumosJson("""

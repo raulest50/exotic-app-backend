@@ -27,6 +27,7 @@ import exotic.app.planta.repo.producto.manufacturing.snapshots.ManufacturingVers
 import exotic.app.planta.repo.producto.procesos.AreaProduccionRepo;
 import exotic.app.planta.repo.produccion.OrdenProduccionRepo;
 import exotic.app.planta.repo.produccion.SeguimientoOrdenAreaRepo;
+import exotic.app.planta.repo.produccion.batchrecord.BatchRecordRepo;
 import exotic.app.planta.repo.produccion.fabricacion.OrdenFabricacionOperacionRepo;
 import exotic.app.planta.repo.produccion.fabricacion.OrdenFabricacionRepo;
 import exotic.app.planta.repo.produccion.ruprocatdesigner.RutaProcesoCatVersionRepo;
@@ -36,6 +37,8 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
@@ -73,7 +76,7 @@ import static org.mockito.Mockito.*;
 
 /**
  * Fixture aislado PostgreSQL/Flyway/Hibernate, sin arrancar Spring ni consultar
- * configuracion local. V1/V119/V120/V121 solo construyen este esquema efimero;
+ * configuracion local. Las migraciones seleccionadas solo construyen este esquema efimero;
  * no acreditan la configuracion operativa del perfil schema-v1.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -82,10 +85,9 @@ class ConsumoSemiterminadoAreaIntegrationTest {
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:18.1");
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-06T12:00:00Z"), ZoneOffset.UTC);
     private static final String[] MIGRATIONS = {
-            "db/migration-v1/V001__esquema_actual_consolidado.sql",
-            "db/migration/V119__add_despeje_linea.sql",
-            "db/migration/V120__mps_of_independiente.sql",
-            "db/migration/V121__consumo_semiterminado_por_area.sql"
+            "db/migration-v1-202612/V001__esquema_actual_consolidado_202612.sql",
+            "db/migration/V138__configuracion_privacidad_visitantes.sql",
+            "db/migration/V139__roles_ruta_proceso_por_etapa.sql"
     };
     private static LocalContainerEntityManagerFactoryBean factory;
     private static EntityManagerFactory entityManagerFactory;
@@ -152,7 +154,9 @@ class ConsumoSemiterminadoAreaIntegrationTest {
         snapshotService = new MaterialRequirementSnapshotService(
                 repositories.getRepository(ProductoRepo.class),
                 repositories.getRepository(ManufacturingVersionRepo.class), new ObjectMapper(),
-                repositories.getRepository(RutaProcesoCatVersionRepo.class));
+                repositories.getRepository(RutaProcesoCatVersionRepo.class),
+                new RutaProcesoOpPreparacionService(repositories.getRepository(ProductoRepo.class),
+                        repositories.getRepository(ManufacturingVersionRepo.class), new ObjectMapper()));
         var ordenRepo = repositories.getRepository(OrdenProduccionRepo.class);
         var seguimientoRepo = repositories.getRepository(SeguimientoOrdenAreaRepo.class);
         var movimientoRepo = repositories.getRepository(TransaccionAlmacenRepo.class);
@@ -168,7 +172,8 @@ class ConsumoSemiterminadoAreaIntegrationTest {
         projectionQueueService = mock(BatchRecordProjectionQueueService.class);
         consumoService = transaccional(new ConsumoSemiterminadoAreaService(
                 ordenRepo, seguimientoRepo, snapshotService, movimientoRepo, transaccionRepo,
-                productoRepo, loteRepo, salidaService, projectionQueueService, em, new ObjectMapper()));
+                productoRepo, loteRepo, repositories.getRepository(BatchRecordRepo.class), salidaService,
+                projectionQueueService, em, new ObjectMapper()));
     }
 
     @Test
@@ -189,6 +194,48 @@ class ConsumoSemiterminadoAreaIntegrationTest {
         jdbc.update("DELETE FROM ruta_proceso_node WHERE id = ?", ruta.nodoId());
         assertEquals(0, contar("ruta_proceso_node_semiterminado"));
         assertEquals(1, contar("productos"), "Eliminar el nodo no elimina el semiterminado");
+    }
+
+    /** Cada linaje se migra en una BD nueva del contenedor; no se cambia ningun perfil operativo. */
+    @ParameterizedTest
+    @ValueSource(strings = {"db/migration", "db/migration-v1", "db/migration-v1-202612"})
+    void migracionDeRolesEsAditivaEnCadaLinajeSinReinterpretarOrdenes(String location) {
+        assertTrue(POSTGRES.isRunning());
+        assertNotNull(POSTGRES.getContainerId());
+        assertEquals(POSTGRES.getDatabaseName(), jdbc.queryForObject("SELECT current_database()", String.class));
+        String database = "ruprocat_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        // Solo se crean bases con nombre unico en el contenedor propietario. Su cierre las retira;
+        // esta prueba nunca elimina bases por nombre ni se conecta a una URL operativa.
+        var dataSource = new DriverManagerDataSource(
+                "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432) + "/" + database,
+                POSTGRES.getUsername(), POSTGRES.getPassword());
+        var configuration = Flyway.configure().dataSource(dataSource).locations("classpath:" + location)
+                .baselineOnMigrate(false).cleanDisabled(true).validateOnMigrate(true)
+                .validateMigrationNaming(true);
+        if (location.equals("db/migration")) {
+            // El historial original parte de un esquema preexistente: se ensaya un upgrade V137→V139,
+            // sembrando la raiz V137 en otra tabla de historial SOLO de esta base efimera.
+            Flyway.configure().dataSource(dataSource).locations("classpath:db/migration-v1-202612")
+                    .target("1").table("fixture_seed_history").cleanDisabled(true).load().migrate();
+            // Se validan los scripts de upgrade seleccionados; el directorio historico tambien
+            // contiene SETUP_FLYWAY_BASELINE.sql, que es una herramienta manual y no una migracion.
+            configuration.locations("filesystem:" + migrationsDirectory.toAbsolutePath().toString().replace('\\', '/'))
+                    .baselineOnMigrate(true).baselineVersion("137");
+        }
+        Flyway flyway = configuration.load();
+
+        flyway.migrate();
+        flyway.validate();
+
+        JdbcTemplate migrated = new JdbcTemplate(dataSource);
+        assertEquals(0, flyway.info().pending().length);
+        assertEquals(0, migrated.queryForObject(
+                "SELECT count(*) FROM ruta_proceso_cat_version WHERE roles_schema_version IS NOT NULL", Integer.class));
+        assertEquals(0, migrated.queryForObject(
+                "SELECT count(*) FROM ordenes_produccion WHERE configuracion_ruta_op_json IS NOT NULL", Integer.class));
+        assertEquals(0, migrated.queryForObject(
+                "SELECT count(*) FROM ruta_proceso_node_semiterminado_producido", Integer.class));
     }
 
     @Test
@@ -258,6 +305,7 @@ class ConsumoSemiterminadoAreaIntegrationTest {
             RutaProcesoCatVersion anterior = em.find(RutaProcesoCatVersion.class, ruta.versionId());
             anterior.setEstado(RutaProcesoCatVersion.Estado.RETIRADA);
             anterior.setVigenteHasta(LocalDateTime.of(2026, 11, 7, 0, 0));
+            em.flush(); // Libera la unicidad parcial de vigente antes del INSERT con IDENTITY.
             AreaOperativa nuevaArea = new AreaOperativa();
             nuevaArea.setNombre("Otra etapa nueva");
             em.persist(nuevaArea);

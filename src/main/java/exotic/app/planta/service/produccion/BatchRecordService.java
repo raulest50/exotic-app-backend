@@ -55,8 +55,8 @@ import java.util.*;
 @Transactional(rollbackFor = Exception.class)
 public class BatchRecordService {
 
-    public static final String ESQUEMA_VERSION = "batch-record-v10";
-    public static final String PLANTILLA_PDF_VERSION = "batch-record-pdf-v12";
+    public static final String ESQUEMA_VERSION = "batch-record-v11";
+    public static final String PLANTILLA_PDF_VERSION = "batch-record-pdf-v13";
     private static final int ALMACEN_GENERAL_AREA_ID = -1;
     private static final EnumSet<TransaccionAlmacen.TipoEntidadCausante> TIPOS_DISPENSACION_DOCUMENTAL =
             EnumSet.of(
@@ -1753,6 +1753,9 @@ public class BatchRecordService {
         ));
         root.put("requerimientosMaterialesJson",
                 Objects.toString(record.getRequerimientosMaterialesJson(), "[]"));
+        if (record.getOrdenProduccion() != null) {
+            root.put("configuracionRutaOpJson", record.getOrdenProduccion().getConfiguracionRutaOpJson());
+        }
         Map<String, Object> cantidades = new TreeMap<>();
         cantidades.put("planificada", record.getCantidadPlanificada());
         cantidades.put("obtenida", record.getCantidadObtenida());
@@ -1833,6 +1836,12 @@ public class BatchRecordService {
                 ? null : etapa.getControlProcesoPlantilla().getVersion());
         data.put("poe", mapPoeCanonica(etapa));
         data.put("configuracionReporteProduccion", configuracionReporteProduccion(etapa));
+        if (etapa.getSeguimientoOrdenArea() != null) {
+            SeguimientoOrdenArea seguimiento = etapa.getSeguimientoOrdenArea();
+            data.put("rutaProcesoNodeId", seguimiento.getRutaProcesoNode() == null
+                    ? null : seguimiento.getRutaProcesoNode().getId());
+            data.put("aplicaEjecucionOp", seguimiento.isEjecucionOpAplicable());
+        }
         List<Reporte> reportes = null;
         if (etapa.getEstado() == EstadoBatchRecordEtapa.COMPLETADA) {
             if (etapa.getSeguimientoEventoOrigen() != null) {
@@ -1863,12 +1872,37 @@ public class BatchRecordService {
         data.put("productoNombre", consumo.getProducto().getNombre());
         data.put("loteOrigenId", consumo.getLoteOrigen() == null ? null : consumo.getLoteOrigen().getId());
         data.put("loteOrigen", consumo.getLoteOrigen() == null ? null : consumo.getLoteOrigen().getBatchNumber());
+        agregarOrigenCanonico(data, consumo);
         data.put("movimientoId", consumo.getMovimiento() == null ? null : consumo.getMovimiento().getMovimientoId());
         data.put("cantidad", consumo.getCantidad());
         data.put("unidad", consumo.getUnidadMedida());
         data.put("registradoEn", consumo.getRegistradoEn());
         data.put("registradoPor", identidadUsuario(consumo.getRegistradoPor()));
         return data;
+    }
+
+    private void agregarOrigenCanonico(Map<String, Object> data, BatchRecordConsumo consumo) {
+        Lote lote = consumo.getLoteOrigen();
+        if (lote == null) return;
+        BatchRecord productor = batchRecordRepo.findByLoteResultado_Id(lote.getId()).orElse(null);
+        Long ofLote = lote.getOrdenFabricacion() == null ? null
+                : lote.getOrdenFabricacion().getOrdenFabricacionId();
+        Long ofDocumento = productor == null || productor.getOrdenFabricacion() == null ? null
+                : productor.getOrdenFabricacion().getOrdenFabricacionId();
+        Long ofOrigen = ofLote != null ? ofLote : ofDocumento;
+        data.put("ordenFabricacionOrigenId", ofOrigen);
+        data.put("batchRecordOrigenId", productor == null ? null : productor.getId());
+        data.put("batchRecordOrigenCodigo", productor == null ? null : productor.getCodigo());
+        data.put("areaOperativaId", consumo.getMovimiento() == null
+                || consumo.getMovimiento().getAreaOperativa() == null ? null
+                : consumo.getMovimiento().getAreaOperativa().getAreaId());
+        if ("S".equals(consumo.getProducto().getTipo_producto())
+                && ofOrigen == null) {
+            data.put("advertenciaOrigen", "OF de origen no registrada");
+        }
+        if (ofLote != null && ofDocumento != null && !ofLote.equals(ofDocumento)) {
+            data.put("advertenciaOrigen", "El origen del lote contradice su batch record productor");
+        }
     }
 
     private Map<String, Object> mapControlCanonico(ControlProcesoEjecucion ejecucion) {
@@ -2056,6 +2090,8 @@ public class BatchRecordService {
         data.put("productoNombre", consumo.getProducto().getNombre());
         data.put("loteOrigen", consumo.getLoteOrigen() == null
                 ? null : consumo.getLoteOrigen().getBatchNumber());
+        data.put("loteOrigenId", consumo.getLoteOrigen() == null ? null : consumo.getLoteOrigen().getId());
+        agregarOrigenCanonico(data, consumo);
         data.put("cantidad", consumo.getCantidad());
         data.put("cantidadMovimientoInventario", movimiento.getCantidad());
         data.put("unidad", consumo.getUnidadMedida());
@@ -2208,15 +2244,18 @@ public class BatchRecordService {
 
     private BatchRecordDTOs.VinculoGenealogia toVinculoOrigenDTO(
             BatchRecordConsumo consumo) {
+        Lote lote = consumo.getLoteOrigen();
         BatchRecord productor = batchRecordRepo.findByLoteResultado_Id(
-                consumo.getLoteOrigen().getId()).orElse(null);
+                lote.getId()).orElse(null);
         return BatchRecordDTOs.VinculoGenealogia.builder()
                 .batchRecordId(productor == null ? null : productor.getId())
                 .batchRecordCodigo(productor == null ? null : productor.getCodigo())
-                .ordenProduccionId(productor == null || productor.getOrdenProduccion() == null
-                        ? null : productor.getOrdenProduccion().getOrdenId())
-                .ordenFabricacionId(productor == null || productor.getOrdenFabricacion() == null
-                        ? null : productor.getOrdenFabricacion().getOrdenFabricacionId())
+                .ordenProduccionId(lote.getOrdenProduccion() != null ? lote.getOrdenProduccion().getOrdenId()
+                        : productor == null || productor.getOrdenProduccion() == null
+                            ? null : productor.getOrdenProduccion().getOrdenId())
+                .ordenFabricacionId(lote.getOrdenFabricacion() != null ? lote.getOrdenFabricacion().getOrdenFabricacionId()
+                        : productor == null || productor.getOrdenFabricacion() == null
+                            ? null : productor.getOrdenFabricacion().getOrdenFabricacionId())
                 .loteId(consumo.getLoteOrigen().getId())
                 .lote(consumo.getLoteOrigen().getBatchNumber())
                 .productoId(consumo.getProducto().getProductoId())

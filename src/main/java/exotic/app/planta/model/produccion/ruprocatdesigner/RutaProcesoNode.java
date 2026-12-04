@@ -52,6 +52,13 @@ public class RutaProcesoNode {
             inverseJoinColumns = @JoinColumn(name = "producto_id"))
     private Set<SemiTerminado> semiterminadosConsumidos = new LinkedHashSet<>();
 
+    /** Declaracion versionada de salidas del area; no crea OF, lotes ni existencias. */
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(name = "ruta_proceso_node_semiterminado_producido",
+            joinColumns = @JoinColumn(name = "node_id"),
+            inverseJoinColumns = @JoinColumn(name = "producto_id"))
+    private Set<SemiTerminado> semiterminadosProducidos = new LinkedHashSet<>();
+
     private String label;
 
     @Column(name = "has_left_handle")

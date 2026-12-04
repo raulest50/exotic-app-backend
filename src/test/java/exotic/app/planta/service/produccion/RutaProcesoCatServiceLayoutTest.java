@@ -55,8 +55,11 @@ class RutaProcesoCatServiceLayoutTest {
         RutaProcesoNode mezcla = vigente.getNodes().get(1);
         SemiTerminado segundo = semi("S2");
         SemiTerminado primero = semi("S1");
+        SemiTerminado producido = semi("SALIDA");
+        vigente.setRolesSchemaVersion(1);
         mezcla.getSemiterminadosConsumidos().add(segundo);
         mezcla.getSemiterminadosConsumidos().add(primero);
+        mezcla.getSemiterminadosProducidos().add(producido);
         when(rutaProcesoCatVersionRepo.findByCategoriaIdAndEstadoForUpdate(
                 7, RutaProcesoCatVersion.Estado.VIGENTE)).thenReturn(Optional.of(vigente));
 
@@ -65,6 +68,9 @@ class RutaProcesoCatServiceLayoutTest {
 
         assertThat(mezcla.getSemiterminadosConsumidos()).containsExactly(segundo, primero);
         assertThat(result.getNodes().get(1).getSemiterminadoIds()).containsExactly("S1", "S2");
+        assertThat(mezcla.getSemiterminadosProducidos()).containsExactly(producido);
+        assertThat(result.getNodes().get(1).getSemiterminadoProducidoIds()).containsExactly("SALIDA");
+        assertThat(result.getRolesSchemaVersion()).isEqualTo(1);
         assertThat(result.getVersionId()).isEqualTo(31L);
         assertThat(result.getVersionNumber()).isEqualTo(4);
         verifyNoInteractions(semiTerminadoRepo);
@@ -114,6 +120,43 @@ class RutaProcesoCatServiceLayoutTest {
         assertThatThrownBy(() -> subject.saveRuta(7, request, "diagramador"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ajeno");
         verifyNoInteractions(rutaProcesoCatRepo, rutaProcesoCatVersionRepo, semiTerminadoRepo);
+    }
+
+    @Test
+    void apiRechazaProducirYConsumirElMismoSemiterminadoEnUnaEtapa() {
+        RutaProcesoCatDTO request = validSemanticRoute();
+        request.setRolesSchemaVersion(1);
+        request.getNodes().forEach(node -> {
+            node.setSemiterminadoIds(List.of());
+            node.setSemiterminadoProducidoIds(List.of());
+        });
+        request.getNodes().get(1).setSemiterminadoIds(List.of("S1"));
+        request.getNodes().get(1).setSemiterminadoProducidoIds(List.of("S1"));
+        RutaProcesoCatService subject = rutaConCandidatos();
+        when(semiTerminadoRepo.findById("S1")).thenReturn(Optional.of(semi("S1")));
+
+        assertThatThrownBy(() -> subject.saveRuta(7, request, "diagramador"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("producir y consumir").hasMessageContaining("S1");
+        verifyNoInteractions(rutaProcesoCatRepo, rutaProcesoCatVersionRepo);
+    }
+
+    @Test
+    void clienteAntiguoNoPuedeBorrarElModeloDeRolesDeUnaVersionVigente() {
+        RutaProcesoCatVersion vigente = versionVigente();
+        vigente.setRolesSchemaVersion(1);
+        when(categoriaRepo.findById(7)).thenReturn(Optional.of(vigente.getRutaProcesoCat().getCategoria()));
+        when(rutaProcesoCatRepo.findByCategoria_CategoriaId(7)).thenReturn(Optional.of(vigente.getRutaProcesoCat()));
+        when(rutaProcesoCatVersionRepo.findByCategoriaIdAndEstadoForUpdate(7, RutaProcesoCatVersion.Estado.VIGENTE))
+                .thenReturn(Optional.of(vigente));
+        RutaProcesoCatDTO request = validSemanticRoute();
+        request.setVersionId(31L);
+        request.setLayoutRevision(2);
+
+        assertThatThrownBy(() -> service.saveRuta(7, request, "cliente-anterior"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("roles");
+        assertThat(vigente.getEstado()).isEqualTo(RutaProcesoCatVersion.Estado.VIGENTE);
+        verifyNoInteractions(areaProduccionRepo, procesoProduccionRepo);
     }
 
     private RutaProcesoCatService rutaConCandidatos() {

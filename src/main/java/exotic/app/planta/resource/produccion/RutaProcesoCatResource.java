@@ -30,6 +30,24 @@ public class RutaProcesoCatResource {
     private final RutaProcesoCatService rutaProcesoCatService;
     private final ModuleTabAccessGuard accessGuard;
 
+    @GetMapping("/{categoriaId}/semiterminados-catalogo")
+    public ResponseEntity<Page<RutaProcesoCatService.SemiterminadoRutaCatalogoDTO>> getSemiterminadosCatalogo(
+            Authentication authentication, @PathVariable int categoriaId,
+            @RequestParam RutaProcesoCatService.RolSemiterminado rol,
+            @RequestParam(defaultValue = "NAME_CONTAINS") RutaProcesoCatService.SearchMode searchMode,
+            @RequestParam(defaultValue = "") String search,
+            @RequestParam(defaultValue = "ALL") RutaProcesoCatService.FabricacionFilter fabricacionFilter,
+            Pageable pageable) {
+        requirePlanningAccess(authentication);
+        try {
+            return ResponseEntity.ok(rutaProcesoCatService.getSemiterminadosCatalogo(
+                    categoriaId, rol, searchMode, search, fabricacionFilter, pageable));
+        } catch (IllegalArgumentException exception) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, exception.getMessage());
+        }
+    }
+
     @GetMapping("/{categoriaId}/semiterminados-candidatos")
     public ResponseEntity<List<RutaProcesoCatService.SemiterminadoRutaOptionDTO>> getSemiterminadosCandidatos(
             Authentication authentication, @PathVariable int categoriaId,

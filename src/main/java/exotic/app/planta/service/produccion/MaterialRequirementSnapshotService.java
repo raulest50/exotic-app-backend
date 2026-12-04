@@ -41,10 +41,12 @@ public class MaterialRequirementSnapshotService {
     private final ManufacturingVersionRepo manufacturingVersionRepo;
     private final ObjectMapper objectMapper;
     private final RutaProcesoCatVersionRepo rutaProcesoCatVersionRepo;
+    private final RutaProcesoOpPreparacionService preparacionService;
 
     /** Debe ejecutarse antes del primer persist; no rellena ni modifica ordenes historicas. */
     public void congelarParaOrdenProduccion(OrdenProduccion orden) {
-        if (orden.getOrdenId() != 0 || orden.getRequerimientosMaterialesJson() != null) {
+        if (orden.getOrdenId() != 0 || orden.getRequerimientosMaterialesJson() != null
+                || orden.getConfiguracionRutaOpJson() != null) {
             throw new IllegalStateException("Los requerimientos operativos solo se congelan al crear la OP.");
         }
         Producto producto = (Producto) Hibernate.unproxy(orden.getProducto());
@@ -65,8 +67,9 @@ public class MaterialRequirementSnapshotService {
                 }
             }
         }
+        Map<String, ManufacturingVersions> versionesIntegradas = new LinkedHashMap<>();
         String bom = construirJson(producto, orden.getManufacturingVersion(),
-                BigDecimal.valueOf(orden.getCantidadProducir()));
+                BigDecimal.valueOf(orden.getCantidadProducir()), versionesIntegradas);
         List<Map<String, Object>> congelados = new ArrayList<>();
         for (RequirementView req : leer(bom)) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -83,7 +86,8 @@ public class MaterialRequirementSnapshotService {
                     throw new IllegalStateException("Asigne el semiterminado " + req.productoId()
                             + " a una etapa de la ruta de la categoria antes de crear la OP.");
                 }
-                if (nodo.getAreaOperativa().getAlcanceEjecucion() == AreaOperativa.AlcanceEjecucion.SOLO_OF) {
+                if (ruta.getRolesSchemaVersion() == null
+                        && nodo.getAreaOperativa().getAlcanceEjecucion() == AreaOperativa.AlcanceEjecucion.SOLO_OF) {
                     throw new IllegalStateException("El consumo del semiterminado " + req.productoId()
                             + " esta asignado a un area exclusiva de OF. Reasignelo a una etapa que ejecute OP.");
                 }
@@ -94,6 +98,7 @@ public class MaterialRequirementSnapshotService {
         }
         try {
             orden.setRequerimientosMaterialesJson(objectMapper.writeValueAsString(congelados));
+            preparacionService.congelar(orden, ruta, leer(orden.getRequerimientosMaterialesJson()), versionesIntegradas);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("No se pudieron congelar las entradas operativas de la OP.", exception);
         }
@@ -119,10 +124,15 @@ public class MaterialRequirementSnapshotService {
             ManufacturingVersions version,
             BigDecimal cantidadOrden
     ) {
+        return construirJson(productoResultado, version, cantidadOrden, new LinkedHashMap<>());
+    }
+
+    private String construirJson(Producto productoResultado, ManufacturingVersions version,
+                                 BigDecimal cantidadOrden, Map<String, ManufacturingVersions> versionesIntegradas) {
         validarBase(productoResultado, version, cantidadOrden);
         Map<String, Requirement> requirements = new LinkedHashMap<>();
         expandirDispensables(version, cantidadOrden, requirements,
-                new LinkedHashSet<>(Set.of(productoResultado.getProductoId())));
+                new LinkedHashSet<>(Set.of(productoResultado.getProductoId())), versionesIntegradas);
         if (Hibernate.unproxy(productoResultado) instanceof Terminado) {
             agregarEmpaque(version, cantidadOrden, requirements);
         }
@@ -172,14 +182,17 @@ public class MaterialRequirementSnapshotService {
             ManufacturingVersions version,
             BigDecimal multiplicador,
             Map<String, Requirement> requirements,
-            Set<String> ruta
+            Set<String> ruta,
+            Map<String, ManufacturingVersions> versionesIntegradas
     ) {
         for (Ingredient ingredient : leerIngredientes(version)) {
             Producto producto = requireProducto(ingredient.productoId());
             BigDecimal cantidad = multiplicador.multiply(ingredient.cantidad()).setScale(SCALE, RoundingMode.HALF_UP);
             if (producto instanceof SemiTerminado semi && !semi.isRequiereOrdenFabricacion()) {
                 entrarRuta(ruta, semi.getProductoId());
-                expandirDispensables(requireLatestVersion(semi), cantidad, requirements, ruta);
+                ManufacturingVersions integrada = versionesIntegradas.computeIfAbsent(semi.getProductoId(),
+                        ignored -> requireLatestVersion(semi));
+                expandirDispensables(integrada, cantidad, requirements, ruta, versionesIntegradas);
                 ruta.remove(semi.getProductoId());
                 continue;
             }

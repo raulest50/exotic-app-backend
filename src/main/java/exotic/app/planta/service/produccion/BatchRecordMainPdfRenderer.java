@@ -342,7 +342,7 @@ class BatchRecordMainPdfRenderer {
                 BigDecimal actual = decimal(consumption.path("cantidad"));
                 if (actual != null) line.actual = line.actual.add(actual);
                 String lot = text(consumption.path("loteOrigen"), "");
-                if (!lot.isBlank()) line.lots.add(lot);
+                if (!lot.isBlank()) line.lots.add(lot + originSummary(consumption));
             }
         }
 
@@ -420,7 +420,7 @@ class BatchRecordMainPdfRenderer {
                 table.setHeaderRows(1);
                 table.setSplitLate(false);
                 for (String header : List.of(
-                        "Fecha y hora", "Material", "Lote", "Cantidad", "Área destino")) {
+                        "Fecha y hora", "Material", "Lote / OF de origen", "Cantidad", "Área destino")) {
                     header(table, header);
                 }
                 for (JsonNode movement : movements) {
@@ -429,7 +429,7 @@ class BatchRecordMainPdfRenderer {
                     cell(table, formatDate(movementDate));
                     cell(table, text(movement.path("productoNombre"), "Material sin nombre")
                             + lineBreak(text(movement.path("productoId"), "")));
-                    cell(table, text(movement.path("loteOrigen"), "Sin lote"));
+                    cell(table, text(movement.path("loteOrigen"), "Sin lote") + originSummary(movement));
                     cell(table, quantity(movement.path("cantidad"), movement.path("unidad")));
                     cell(table, text(movement.path("areaOperativa"), "No registra"));
                 }
@@ -1625,6 +1625,16 @@ class BatchRecordMainPdfRenderer {
     private String lineBreak(String value) {
         return value == null || value.isBlank() || "No registra".equals(value)
                 ? "" : "\n" + value;
+    }
+
+    /** Solo usa la revisión congelada: un PDF histórico no consulta orígenes actuales. */
+    private String originSummary(JsonNode entry) {
+        String of = text(entry.path("ordenFabricacionOrigenId"), "");
+        String record = text(entry.path("batchRecordOrigenCodigo"), "");
+        String warning = text(entry.path("advertenciaOrigen"), "");
+        return (of.isBlank() ? "" : "\nOF #" + of)
+                + (record.isBlank() ? "" : "\n" + record)
+                + (warning.isBlank() ? "" : "\n" + warning);
     }
 
     private BaseColor statusColor(String value) {

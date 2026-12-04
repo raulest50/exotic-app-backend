@@ -107,6 +107,7 @@ public class SeguimientoOrdenAreaService {
     private final MaterialRequirementSnapshotService snapshotService;
     private final EntityManager entityManager;
     private final ReporteProduccionEtapaService reporteEtapaService;
+    private final RutaProcesoOpPreparacionService preparacionService;
 
     /**
      * Inicializa el seguimiento para una nueva orden de produccion.
@@ -147,7 +148,8 @@ public class SeguimientoOrdenAreaService {
             return;
         }
 
-        boolean tienePasosExcluidos = rutaVersion.getNodes().stream()
+        RutaProcesoOpPreparacionService.Preparacion preparacion = preparacionService.leer(orden);
+        boolean tienePasosExcluidos = preparacion == null && rutaVersion.getNodes().stream()
                 .anyMatch(node -> node.getAreaOperativa() != null
                         && node.getAreaOperativa().getAlcanceEjecucion() == AreaOperativa.AlcanceEjecucion.SOLO_OF);
         if (tienePasosExcluidos) {
@@ -199,7 +201,11 @@ public class SeguimientoOrdenAreaService {
             seguimiento.setOrdenProduccion(orden);
             seguimiento.setRutaProcesoNode(node);
             seguimiento.setAreaOperativa(node.getAreaOperativa());
-            boolean aplica = node.getAreaOperativa().getAreaId() == ALMACEN_GENERAL_AREA_ID
+            var decision = preparacion == null ? null : preparacion.nodos().stream()
+                    .filter(d -> java.util.Objects.equals(d.rutaProcesoNodeId(), node.getId())).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("La etapa no tiene decision operativa congelada."));
+            boolean aplica = decision != null ? decision.aplicaEjecucionOp()
+                    : node.getAreaOperativa().getAreaId() == ALMACEN_GENERAL_AREA_ID
                     || node.getAreaOperativa().getAlcanceEjecucion() != AreaOperativa.AlcanceEjecucion.SOLO_OF;
             seguimiento.setAplicaEjecucionOp(aplica);
             seguimiento.setConfiguracionReporteProduccion(reportesPorNodo.get(node.getId()));
@@ -234,7 +240,7 @@ public class SeguimientoOrdenAreaService {
                     seguimiento.getEstadoEnum(),
                     ActorTipoEventoSeguimiento.SYSTEM,
                     null,
-                    NOTA_INICIALIZACION,
+                    decision == null ? NOTA_INICIALIZACION : NOTA_INICIALIZACION + ": " + decision.motivo(),
                     ahora
             );
 
@@ -246,7 +252,7 @@ public class SeguimientoOrdenAreaService {
         log.info("Seguimiento inicializado para orden {} con {} nodos", orden.getOrdenId(), posicion);
         for (SeguimientoOrdenArea raiz : raicesNoAplicables) {
             transicionarSeguimiento(raiz, EstadoSeguimientoOrdenArea.OMITIDO,
-                    ActorTipoEventoSeguimiento.SYSTEM, null, "Etapa no aplicable a OP: area exclusiva de OF.");
+                    ActorTipoEventoSeguimiento.SYSTEM, null, notaOmision(raiz));
             propagarVisibilidad(orden.getOrdenId(), raiz.getRutaProcesoNode().getId());
         }
 
@@ -432,6 +438,11 @@ public class SeguimientoOrdenAreaService {
         validarEstadosCorreccion(seguimiento, estadoOrigen, estadoDestino);
         validarDependenciasCorreccion(seguimiento, estadoDestino);
         if (estadoDestino == EstadoSeguimientoOrdenArea.COMPLETADO
+                && preparacionService.usaRolesPorEtapa(seguimiento.getOrdenProduccion())) {
+            preparacionService.decision(seguimiento.getOrdenProduccion(), seguimiento.getRutaProcesoNode());
+            validarEntradasEtapa(seguimiento, false);
+        }
+        if (estadoDestino == EstadoSeguimientoOrdenArea.COMPLETADO
                 && estadoOrigen != EstadoSeguimientoOrdenArea.COMPLETADO
                 && (esNodoFinalConRutaValida(seguimiento, true)
                 || seguimiento.getConfiguracionReporteProduccion() != null
@@ -545,8 +556,18 @@ public class SeguimientoOrdenAreaService {
     }
 
     private void validarEntradasEtapa(SeguimientoOrdenArea seguimiento) {
+        validarEntradasEtapa(seguimiento, true);
+    }
+
+    private void validarEntradasEtapa(SeguimientoOrdenArea seguimiento, boolean permiteNoBloqueante) {
         OrdenProduccion orden = seguimiento.getOrdenProduccion();
-        if (orden.getRequerimientosMaterialesJson() == null || isPoliticaDispensacionNoBloqueante(orden)) return;
+        if (preparacionService.usaRolesPorEtapa(orden)) {
+            preparacionService.decision(orden, seguimiento.getRutaProcesoNode());
+            if (orden.getRequerimientosMaterialesJson() == null)
+                throw new IllegalStateException("La OP de roles no conserva sus requerimientos materiales congelados.");
+        }
+        if (orden.getRequerimientosMaterialesJson() == null
+                || permiteNoBloqueante && isPoliticaDispensacionNoBloqueante(orden)) return;
         var requisitos = snapshotService.requerimientosEtapa(orden, seguimiento.getRutaProcesoNode().getId());
         if (requisitos.isEmpty()) return;
         Map<String, BigDecimal> registrados = new HashMap<>();
@@ -558,7 +579,15 @@ public class SeguimientoOrdenAreaService {
                         .compareTo(registrados.getOrDefault(req.productoId(), BigDecimal.ZERO)) > 0)
                 .map(MaterialRequirementSnapshotService.RequirementView::productoId).toList();
         if (!pendientes.isEmpty()) throw new IllegalStateException(
-                "Registre los lotes y cantidades pendientes de esta etapa antes de iniciar: " + String.join(", ", pendientes));
+                "Registre los lotes y cantidades pendientes de esta etapa antes de "
+                        + (permiteNoBloqueante ? "iniciar: " : "completar: ") + String.join(", ", pendientes));
+    }
+
+    private String notaOmision(SeguimientoOrdenArea seguimiento) {
+        var decision = preparacionService.decision(seguimiento.getOrdenProduccion(), seguimiento.getRutaProcesoNode());
+        return decision == null ? "Etapa no aplicable a OP: area exclusiva de OF."
+                : "Etapa no aplicable a OP: " + decision.motivo() + ". Productos: "
+                + String.join(", ", decision.producidosRequeridos());
     }
 
     @Transactional(readOnly = true)
@@ -930,7 +959,7 @@ public class SeguimientoOrdenAreaService {
                             ActorTipoEventoSeguimiento.SYSTEM,
                             null,
                             sucesor.isEjecucionOpAplicable() ? NOTA_DEPENDENCIAS_RESUELTAS
-                                    : "Etapa no aplicable a OP: area exclusiva de OF."
+                                    : notaOmision(sucesor)
                     );
                     if (!sucesor.isEjecucionOpAplicable()) {
                         pendientes.addLast(sucesor.getRutaProcesoNode().getId());
@@ -1047,6 +1076,12 @@ public class SeguimientoOrdenAreaService {
                 return;
             }
             throw new IllegalStateException("La etapa no aplica a la ejecucion de esta OP.");
+        }
+
+        if (estadoDestino == EstadoSeguimientoOrdenArea.COMPLETADO
+                && preparacionService.usaRolesPorEtapa(seguimiento.getOrdenProduccion())) {
+            preparacionService.decision(seguimiento.getOrdenProduccion(), seguimiento.getRutaProcesoNode());
+            validarEntradasEtapa(seguimiento, false);
         }
 
         if (estadoOrigen == EstadoSeguimientoOrdenArea.COMPLETADO) {

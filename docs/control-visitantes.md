@@ -5,24 +5,46 @@ tipo de ingreso, área/persona a visitar y autorización de datos; cargo/empresa
 opcional. El autorregistro es para mayores de edad. Los ingresos de menores deben
 gestionarse en recepción mediante un procedimiento representado, fuera de este flujo.
 
-## Configuración pendiente de Novum
+## Configuración desde Administración global
 
-Antes de habilitar envíos, configurar en el entorno del backend:
+La pestaña **Registro de visitantes** permite mantener el responsable, el correo
+o dirección de contacto, el teléfono y la política de tratamiento como texto.
+No requiere adjuntos ni una página externa. La nueva pestaña se puede asignar al
+responsable de Gestión Humana desde Usuarios: `ADMINISTRACION_GLOBAL` /
+`REGISTRO_VISITANTES`, nivel 1 para consultar y nivel 2 para guardar. Se mantienen
+las excepciones Master y Super Master del módulo; el permiso de Control de
+visitantes no concede por sí solo acceso a esta configuración.
 
-| Variable | Información real que debe entregar Novum |
-| --- | --- |
-| `VISITANTES_POLITICA_DATOS_URL` | URL HTTPS pública de su política de tratamiento vigente |
-| `VISITANTES_CONTACTO_DATOS` | Correo o dirección del responsable para consultas y reclamos |
-| `VISITANTES_TELEFONO_DATOS` | Teléfono del responsable |
+`GET /api/visitantes/configuracion` devuelve la configuración administrativa y
+`PUT` guarda una revisión con su versión, fecha y usuario. Un guardado sobre una
+versión anterior devuelve 409 y exige recargar; no sobrescribe los cambios de
+otra persona. Ambas operaciones requieren autenticación y el nivel correspondiente.
 
-No hay valores ficticios por defecto. Si falta información, el aviso responde
-`disponible=false` y el POST devuelve 503 sin insertar registros. Aplicar V135 y
-configurar estos datos mediante el procedimiento autorizado del entorno; esta
-implementación no modifica servicios remotos ni aplica migraciones.
+V138 crea una configuración única, deshabilitada, con una política base editable
+y contactos vacíos. Es posible guardar un borrador; para habilitar el registro
+público deben completarse responsable, contacto, teléfono y política. El texto
+base debe revisarse para ajustarlo a las prácticas de la empresa. No se inventan
+teléfonos ni correos, ni se conceden accesos automáticamente.
 
-Novum debe conservar las versiones históricas de su política aprobada y facilitar
-su consulta. Conviene publicar cada versión bajo una URL identificable; conservar
-la URL y el hash del aviso no archiva el contenido de una política externa mutable.
+Los cambios guardados se consultan desde base de datos en cada aviso y registro;
+no requieren reiniciar Spring. La política se muestra como texto plano, con sus
+saltos de línea, y se incluye completa en la evidencia aceptada por cada visita.
+La versión de consentimiento depende del contenido efectivo del aviso y de la
+política. Si cambia después de abrir el formulario, el envío exige revisar el
+aviso vigente antes de continuar. Los registros anteriores conservan su evidencia.
+
+Por compatibilidad, antes del primer guardado administrativo se conservan las
+variables anteriores `VISITANTES_POLITICA_DATOS_URL`, `VISITANTES_CONTACTO_DATOS`
+y `VISITANTES_TELEFONO_DATOS`, cuando forman una configuración válida. Después del
+primer guardado manda la configuración de base de datos, incluso si se deshabilita;
+las variables no vuelven a habilitarla. El aviso público no expone borradores ni
+metadatos administrativos. Sin configuración habilitada responde
+`disponible=false`; el POST devuelve 503 sin insertar registros.
+
+Aplicar V138 y desplegar los cambios coordinadamente mediante el procedimiento
+autorizado. El nuevo campo público `politicaTexto` amplía la respuesta de
+`GET /api/public/visitantes/aviso`; no cambia los campos del POST. La suite
+contractual E2E consume estos contratos y no se ha ejecutado en esta iteración.
 
 ## Firma y evidencia
 
@@ -124,3 +146,25 @@ verificaron cierres concurrentes en PostgreSQL durante este cambio.
 
 No se encontró un diagrama aplicable en el modelo Gaphor local; no se requieren
 ajustes al alcance actualmente modelado.
+
+### Verificación local de la configuración administrativa (3 de diciembre de 2026)
+
+- `.\gradlew.bat build -x test` con Java 21: correcto.
+- `bun run lint`: correcto.
+- `bun run vite build`: correcto; conserva el aviso de tamaño de chunks.
+- Revisión independiente de contratos, permisos exactos, concurrencia,
+  conservación del consentimiento y representación de texto plano. Se corrigió
+  la validación de espacios Unicode y se alinearon los límites por puntos de
+  código entre frontend, backend y PostgreSQL.
+- Revisión manual de los componentes reales con API local simulada en memoria:
+  campos obligatorios al habilitar, guardado, consulta sin edición, conflicto
+  409 con conservación del borrador, recarga explícita, política visible,
+  firma opcional, rechazo de aviso anterior, nueva autorización sin perder
+  datos del visitante y fallo de consulta que mantiene bloqueado el envío.
+  La consola no informó errores. No se enviaron datos a servicios reales.
+- La previsualización temporal se retiró y su servidor se detuvo.
+
+No se ejecutaron suites automatizadas ni se aplicó V138 a una base de datos.
+Las comprobaciones con API simulada acreditan la interfaz; no sustituyen la
+validación ejecutada de Flyway/JPA, permisos HTTP o concurrencia en PostgreSQL.
+No se publicó esta iteración en staging ni se modificó Gaphor.

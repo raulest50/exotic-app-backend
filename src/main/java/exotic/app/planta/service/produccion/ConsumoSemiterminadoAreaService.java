@@ -18,6 +18,7 @@ import exotic.app.planta.repo.inventarios.TransaccionAlmacenRepo;
 import exotic.app.planta.repo.producto.ProductoRepo;
 import exotic.app.planta.repo.produccion.OrdenProduccionRepo;
 import exotic.app.planta.repo.produccion.SeguimientoOrdenAreaRepo;
+import exotic.app.planta.repo.produccion.batchrecord.BatchRecordRepo;
 import exotic.app.planta.service.inventarios.SalidaAlmacenService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -46,6 +47,7 @@ public class ConsumoSemiterminadoAreaService {
     private final TransaccionAlmacenHeaderRepo transaccionRepo;
     private final ProductoRepo productoRepo;
     private final LoteRepo loteRepo;
+    private final BatchRecordRepo batchRecordRepo;
     private final SalidaAlmacenService salidaAlmacenService;
     private final BatchRecordProjectionQueueService projectionQueueService;
     private final EntityManager entityManager;
@@ -68,9 +70,11 @@ public class ConsumoSemiterminadoAreaService {
                         && (lote.getProducto() == null || productoId.equals(lote.getProducto().getProductoId())))
                 .map(row -> {
                     Lote lote = (Lote) row[0];
+                    OrigenLote origen = origen(lote, false);
                     return new LoteDisponible(lote.getId(), lote.getBatchNumber(), lote.getExpirationDate(),
                             lote.getEstadoCalidad() == null ? null : lote.getEstadoCalidad().name(),
-                            decimal(BigDecimal.valueOf(((Number) row[1]).doubleValue())));
+                            decimal(BigDecimal.valueOf(((Number) row[1]).doubleValue())),
+                            origen.ordenFabricacionId(), origen.batchRecordId(), origen.batchRecordCodigo());
                 }).toList();
     }
 
@@ -133,6 +137,8 @@ public class ConsumoSemiterminadoAreaService {
             movimientos.add(movimiento);
         }
         salidaAlmacenService.validarYBloquearLotes(movimientos);
+        // El lote bloqueado es la autoridad del origen; el cliente nunca elige una OF.
+        movimientos.stream().map(Movimiento::getLote).distinct().forEach(lote -> origen(lote, true));
         transaccion.setMovimientosTransaccion(movimientos);
         transaccionRepo.saveAndFlush(transaccion);
         OrdenProduccion orden = contexto.orden();
@@ -210,8 +216,12 @@ public class ConsumoSemiterminadoAreaService {
                         transaccion.getUsuarioAprobador() == null ? null : transaccion.getUsuarioAprobador().getUsername(),
                         transaccion.getObservaciones(), transaccion.getMovimientosTransaccion().stream()
                         .filter(m -> m.getAreaOperativa() != null && m.getAreaOperativa().getAreaId() == areaId)
-                        .map(m -> new ItemRegistrado(m.getProducto().getProductoId(), m.getLote().getId(),
-                                m.getLote().getBatchNumber(), decimal(BigDecimal.valueOf(-m.getCantidad())))).toList())).toList();
+                        .map(m -> {
+                            OrigenLote origen = origen(m.getLote(), false);
+                            return new ItemRegistrado(m.getProducto().getProductoId(), m.getLote().getId(),
+                                    m.getLote().getBatchNumber(), decimal(BigDecimal.valueOf(-m.getCantidad())),
+                                    origen.ordenFabricacionId(), origen.batchRecordId(), origen.batchRecordCodigo());
+                        }).toList())).toList();
         String motivo = motivoBloqueo(contexto, requisitos, cantidades);
         return new Contexto(contexto.orden().getOrdenId(), contexto.seguimiento().getId(),
                 contexto.orden().getRutaProcesoCatVersion() == null ? null : contexto.orden().getRutaProcesoCatVersion().getId(),
@@ -269,6 +279,26 @@ public class ConsumoSemiterminadoAreaService {
         }
     }
 
+    private OrigenLote origen(Lote lote, boolean validarConsistencia) {
+        var productor = batchRecordRepo.findByLoteResultado_Id(lote.getId()).orElse(null);
+        Long ofLote = lote.getOrdenFabricacion() == null ? null
+                : lote.getOrdenFabricacion().getOrdenFabricacionId();
+        Long ofDocumento = productor == null || productor.getOrdenFabricacion() == null ? null
+                : productor.getOrdenFabricacion().getOrdenFabricacionId();
+        boolean contradictorio = productor != null && ((ofLote != null && ofDocumento != null
+                && !ofLote.equals(ofDocumento))
+                || (ofLote != null && productor.getOrdenProduccion() != null)
+                || (ofDocumento != null && (lote.getOrdenProduccion() != null
+                        || lote.getOrdenCompraMateriales() != null)));
+        if (validarConsistencia && contradictorio) {
+            throw new IllegalStateException("El origen del lote " + lote.getBatchNumber()
+                    + " contradice su batch record productor. Debe corregirse antes del consumo.");
+        }
+        return new OrigenLote(ofLote != null ? ofLote : ofDocumento,
+                productor == null ? null : productor.getId(), productor == null ? null : productor.getCodigo());
+    }
+
+    private record OrigenLote(Long ordenFabricacionId, Long batchRecordId, String batchRecordCodigo) {}
     private String normalizarTexto(String texto) { return texto == null || texto.isBlank() ? null : texto.trim(); }
     private BigDecimal cantidadOperativa(BigDecimal cantidad) { return cantidad.setScale(4, RoundingMode.HALF_UP); }
     private String decimal(BigDecimal cantidad) { return cantidadOperativa(cantidad).toPlainString(); }

@@ -31,7 +31,9 @@ public final class ConsumoSemiterminadoAreaDTOs {
 
     public record Requerimiento(String productoId, String productoNombre, String unidadMedida,
                                String cantidadRequerida, String cantidadRegistrada, String cantidadPendiente) {}
-    public record ItemRegistrado(String productoId, Long loteId, String batchNumber, String cantidad) {}
+    public record ItemRegistrado(String productoId, Long loteId, String batchNumber, String cantidad,
+                                 Long ordenFabricacionOrigenId, Long batchRecordOrigenId,
+                                 String batchRecordOrigenCodigo) {}
     public record Registro(int transaccionId, LocalDateTime fecha, String usuario,
                            String observaciones, List<ItemRegistrado> items) {}
     public record Contexto(int ordenId, Long seguimientoId, Long rutaProcesoVersionId,
@@ -39,6 +41,8 @@ public final class ConsumoSemiterminadoAreaDTOs {
                            boolean legacy, boolean puedeRegistrar, String motivoBloqueo,
                            List<Requerimiento> requerimientos, List<Registro> registros) {}
     public record LoteDisponible(Long loteId, String batchNumber, LocalDate fechaVencimiento,
-                                 String estadoCalidad, String cantidadDisponible) {}
+                                 String estadoCalidad, String cantidadDisponible,
+                                 Long ordenFabricacionOrigenId, Long batchRecordOrigenId,
+                                 String batchRecordOrigenCodigo) {}
     public record RegistroResponse(int transaccionId, boolean reutilizado, Contexto contexto) {}
 }

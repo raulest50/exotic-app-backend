@@ -8,6 +8,8 @@ import exotic.app.planta.model.organizacion.AreaOperativa;
 import exotic.app.planta.model.producto.SemiTerminado;
 import exotic.app.planta.model.produccion.OrdenProduccion;
 import exotic.app.planta.model.produccion.SeguimientoOrdenArea;
+import exotic.app.planta.model.produccion.fabricacion.OrdenFabricacion;
+import exotic.app.planta.model.produccion.batchrecord.BatchRecord;
 import exotic.app.planta.model.produccion.dto.ConsumoSemiterminadoAreaDTOs.*;
 import exotic.app.planta.model.produccion.ruprocatdesigner.RutaProcesoCatVersion;
 import exotic.app.planta.model.produccion.ruprocatdesigner.RutaProcesoNode;
@@ -16,6 +18,7 @@ import exotic.app.planta.repo.inventarios.*;
 import exotic.app.planta.repo.producto.ProductoRepo;
 import exotic.app.planta.repo.produccion.OrdenProduccionRepo;
 import exotic.app.planta.repo.produccion.SeguimientoOrdenAreaRepo;
+import exotic.app.planta.repo.produccion.batchrecord.BatchRecordRepo;
 import exotic.app.planta.service.inventarios.SalidaAlmacenService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +50,7 @@ class ConsumoSemiterminadoAreaServiceTest {
     @Mock TransaccionAlmacenHeaderRepo transaccionRepo;
     @Mock ProductoRepo productoRepo;
     @Mock LoteRepo loteRepo;
+    @Mock BatchRecordRepo batchRecordRepo;
     @Mock SalidaAlmacenService salidaAlmacenService;
     @Mock BatchRecordProjectionQueueService projectionQueueService;
     @Mock EntityManager entityManager;
@@ -177,6 +181,59 @@ class ConsumoSemiterminadoAreaServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service.lotes(10, 1001L, "OTRO", actor));
         verifyNoInteractions(movimientoRepo, salidaAlmacenService);
+    }
+
+    @Test
+    void selectorConservaLaOfDelLoteAunqueSuExpedienteProductorNoExista() {
+        contextoLectura(); requisitos();
+        Lote lote = lote(71L);
+        OrdenFabricacion of = new OrdenFabricacion(); of.setOrdenFabricacionId(77L);
+        lote.setOrdenFabricacion(of);
+        when(movimientoRepo.findLotesWithStockByProductoIdAndAlmacenOrderByExpirationDate("S1", Movimiento.Almacen.GENERAL))
+                .thenReturn(Collections.singletonList(new Object[]{lote, 5.0}));
+        when(salidaAlmacenService.esLoteConsumible(lote)).thenReturn(true);
+
+        List<LoteDisponible> disponibles = service.lotes(10, 1001L, "S1", actor);
+
+        assertEquals(1, disponibles.size());
+        assertEquals(77L, disponibles.getFirst().ordenFabricacionOrigenId());
+        assertNull(disponibles.getFirst().batchRecordOrigenId());
+        assertEquals("5.0000", disponibles.getFirst().cantidadDisponible());
+    }
+
+    @Test
+    void loteHistoricoSinOfPermaneceSeleccionableSinAtribuirleUnOrigenInventado() {
+        contextoLectura(); requisitos();
+        Lote lote = lote(71L);
+        when(movimientoRepo.findLotesWithStockByProductoIdAndAlmacenOrderByExpirationDate("S1", Movimiento.Almacen.GENERAL))
+                .thenReturn(Collections.singletonList(new Object[]{lote, 5.0}));
+        when(salidaAlmacenService.esLoteConsumible(lote)).thenReturn(true);
+
+        LoteDisponible disponible = service.lotes(10, 1001L, "S1", actor).getFirst();
+
+        assertEquals(71L, disponible.loteId());
+        assertNull(disponible.ordenFabricacionOrigenId());
+        assertNull(disponible.batchRecordOrigenId());
+    }
+
+    @Test
+    void origenDeLoteContradictorioNoPersisteConsumoNiSolicitaProyeccion() {
+        contextoBloqueado(); requisitos(); productosYLote();
+        Lote lote = lote(71L);
+        OrdenFabricacion ofLote = new OrdenFabricacion(); ofLote.setOrdenFabricacionId(77L);
+        lote.setOrdenFabricacion(ofLote);
+        when(loteRepo.getReferenceById(71L)).thenReturn(lote);
+        OrdenFabricacion otraOf = new OrdenFabricacion(); otraOf.setOrdenFabricacionId(88L);
+        BatchRecord productor = new BatchRecord(); productor.setId(8L); productor.setCodigo("BR-OF-88");
+        productor.setOrdenFabricacion(otraOf);
+        when(batchRecordRepo.findByLoteResultado_Id(71L)).thenReturn(Optional.of(productor));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> service.registrar(10, 1001L, solicitud("2"), actor));
+
+        assertTrue(error.getMessage().contains("contradice"));
+        verify(transaccionRepo, never()).saveAndFlush(any());
+        verifyNoInteractions(projectionQueueService);
     }
 
     @Test

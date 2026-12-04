@@ -35,8 +35,27 @@ public class ReporteProduccionEtapaService {
     private final SeguimientoOrdenAreaEventoRepo eventoOpRepo;
     private final OrdenFabricacionOperacionEventoRepo eventoOfRepo;
     private final ObjectMapper objectMapper;
+    private final RutaProcesoOpPreparacionService preparacionService;
 
     public Map<Long, Configuracion> congelarOp(OrdenProduccion orden, RutaProcesoCatVersion ruta) {
+        if (preparacionService.usaRolesPorEtapa(orden)) {
+            Map<Long, Configuracion> result = new LinkedHashMap<>();
+            for (var nodo : ruta.getNodes()) {
+                var decision = preparacionService.decision(orden, nodo);
+                AreaOperativa area = nodo.getAreaOperativa();
+                if (!decision.aplicaEjecucionOp() || area.getAreaId() == -1
+                        || !area.isRequiereReporteProduccionEtapa()) {
+                    result.put(nodo.getId(), NO_REQUERIDO);
+                    continue;
+                }
+                List<Asignacion> trabajos = decision.trabajosOp().stream().map(t -> new Asignacion(
+                        t.areaOperativaId(), t.procesoId(), t.frontendNodeId(), new Producto(t.productoId(),
+                        t.productoNombre(), t.unidadMedida(), t.manufacturingVersionId(), List.of(t.frontendNodeId()),
+                        t.productoFinalOrden()))).toList();
+                result.put(nodo.getId(), configuracion(area, trabajos));
+            }
+            return result;
+        }
         Set<Integer> areas = new LinkedHashSet<>();
         ruta.getNodes().stream().map(n -> n.getAreaOperativa()).filter(Objects::nonNull)
                 .filter(a -> a.getAreaId() != -1 && a.getAlcanceEjecucion() != AreaOperativa.AlcanceEjecucion.SOLO_OF

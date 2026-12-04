@@ -431,9 +431,8 @@ public class AreaProduccionService {
     }
 
     private void validarAlcanceEjecucion(AreaOperativa area) {
-        if (area.isRequiereEquipoLoteOf() && (area.getAreaId() == -1
-                || area.getAlcanceEjecucion() == AreaOperativa.AlcanceEjecucion.SOLO_OP)) {
-            throw new IllegalArgumentException("El equipo de lote solo se exige en areas que ejecutan OF.");
+        if (area.isRequiereEquipoLoteOf() && area.getAreaId() == -1) {
+            throw new IllegalArgumentException("Almacen General no puede exigir equipo de lote OF.");
         }
         if (area.getAlcanceEjecucion() == null) {
             throw new IllegalArgumentException("El alcance de ejecucion del area es obligatorio.");

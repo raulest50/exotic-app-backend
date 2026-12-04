@@ -57,6 +57,11 @@ class BatchRecordMainPdfRendererTest {
         BatchRecordMainPdfRenderer renderer =
                 new BatchRecordMainPdfRenderer(firmaRepo, visualRepo, objectMapper);
         JsonNode root = completeCanonicalRecord();
+        ((ObjectNode) root.path("consumos").get(0)).put("ordenFabricacionOrigenId", 77L)
+                .put("batchRecordOrigenCodigo", "BR-OF-77");
+        ((ObjectNode) root.path("consumos").get(2)).put("advertenciaOrigen", "OF de origen no registrada");
+        ((ObjectNode) root.path("dispensaciones").get(0).path("movimientos").get(0))
+                .put("ordenFabricacionOrigenId", 77L).put("batchRecordOrigenCodigo", "BR-OF-77");
         BatchRecordMainPdfRenderer.RenderContext context =
                 new BatchRecordMainPdfRenderer.RenderContext(
                         "Revisión 4 · CIERRE",
@@ -110,6 +115,7 @@ class BatchRecordMainPdfRendererTest {
                     .contains("Diferencia")
                     .contains("No representa por sí sola una conclusión de conformidad")
                     .contains("Laura Calidad");
+            assertThat(text).contains("OF #77").contains("BR-OF-77").contains("OF de origen no registrada");
             assertThat(text)
                     .doesNotContain("RAW-JSON-SHOULD-NOT-APPEAR")
                     .doesNotContain("10.1.2.3")

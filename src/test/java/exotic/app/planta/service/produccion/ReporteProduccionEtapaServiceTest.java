@@ -49,7 +49,8 @@ class ReporteProduccionEtapaServiceTest {
     private final SeguimientoOrdenAreaEventoRepo eventosOp = mock(SeguimientoOrdenAreaEventoRepo.class);
     private final OrdenFabricacionOperacionEventoRepo eventosOf = mock(OrdenFabricacionOperacionEventoRepo.class);
     private final ReporteProduccionEtapaService service = new ReporteProduccionEtapaService(
-            productos, versiones, eventosOp, eventosOf, new ObjectMapper());
+            productos, versiones, eventosOp, eventosOf, new ObjectMapper(),
+            new RutaProcesoOpPreparacionService(productos, versiones, new ObjectMapper()));
 
     @Test
     void opIdentificaPrincipalYSemisIntegradosSinAtribuirLaFabricacionDeUnaOfIndependiente() {

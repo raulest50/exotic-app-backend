@@ -25,6 +25,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -70,6 +73,53 @@ public class RutaProcesoCatService {
         return candidatos.values().stream().filter(item -> filtro == null
                 || item.productoId().toLowerCase(Locale.ROOT).contains(filtro.toLowerCase(Locale.ROOT))
                 || item.nombre().toLowerCase(Locale.ROOT).contains(filtro.toLowerCase(Locale.ROOT))).toList();
+    }
+
+    public enum RolSemiterminado { PRODUCE, CONSUME }
+    public enum SearchMode { CODE_EXACT, CODE_CONTAINS, NAME_CONTAINS }
+    public enum FabricacionFilter { ALL, WITH_OF, INTEGRATED }
+
+    @Transactional(readOnly = true)
+    public Page<SemiterminadoRutaCatalogoDTO> getSemiterminadosCatalogo(
+            int categoriaId, RolSemiterminado rol, SearchMode searchMode, String search,
+            FabricacionFilter fabricacionFilter, Pageable pageable) {
+        if (!categoriaRepo.existsById(categoriaId)) throw new IllegalArgumentException("Categoria no encontrada: " + categoriaId);
+        if (rol == null || searchMode == null || fabricacionFilter == null)
+            throw new IllegalArgumentException("Rol, modo de busqueda y filtro son obligatorios.");
+        String texto = Optional.ofNullable(normalizeText(search)).orElse("");
+        if (texto.length() > 200) throw new IllegalArgumentException("La busqueda no puede superar 200 caracteres.");
+        if (rol == RolSemiterminado.CONSUME && fabricacionFilter == FabricacionFilter.INTEGRATED)
+            throw new IllegalArgumentException("Los consumos por etapa requieren semiterminados fisicos con OF.");
+        Set<String> candidatos = rol == RolSemiterminado.CONSUME
+                ? getSemiterminadosCandidatos(categoriaId, null).stream()
+                .map(SemiterminadoRutaOptionDTO::productoId).collect(Collectors.toSet()) : Set.of();
+        Pageable acotado = PageRequest.of(pageable.getPageNumber(), Math.min(pageable.getPageSize(), 50),
+                Sort.by("nombre").ascending().and(Sort.by("productoId")));
+        if (rol == RolSemiterminado.CONSUME && candidatos.isEmpty()) return Page.empty(acotado);
+        Specification<SemiTerminado> specification = (root, query, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
+            if (rol == RolSemiterminado.CONSUME) {
+                predicates.add(root.get("productoId").in(candidatos));
+                predicates.add(cb.isTrue(root.get("requiereOrdenFabricacion")));
+                predicates.add(cb.isTrue(root.get("inventareable")));
+            } else if (fabricacionFilter != FabricacionFilter.ALL) {
+                predicates.add(cb.equal(root.get("requiereOrdenFabricacion"), fabricacionFilter == FabricacionFilter.WITH_OF));
+            }
+            if (!texto.isEmpty()) {
+                String literal = texto.toLowerCase(Locale.ROOT).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+                predicates.add(searchMode == SearchMode.CODE_EXACT
+                        ? cb.equal(cb.lower(root.get("productoId")), texto.toLowerCase(Locale.ROOT))
+                        : cb.like(cb.lower(root.get(searchMode == SearchMode.NAME_CONTAINS ? "nombre" : "productoId")),
+                        "%" + literal + "%", '\\'));
+            }
+            return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+        };
+        return semiTerminadoRepo.findAll(specification, acotado).map(this::toSemiterminadoCatalogo);
+    }
+
+    private SemiterminadoRutaCatalogoDTO toSemiterminadoCatalogo(SemiTerminado semi) {
+        return new SemiterminadoRutaCatalogoDTO(semi.getProductoId(), semi.getNombre(), semi.getTipoUnidades(),
+                semi.isRequiereOrdenFabricacion(), semi.isInventareable());
     }
 
     @Transactional(readOnly = true)
@@ -123,6 +173,7 @@ public class RutaProcesoCatService {
 
         validateRuta(dto);
         Map<String, SemiTerminado> semisPorId = validarSemiterminados(categoriaId, dto);
+        Map<String, SemiTerminado> producidosPorId = validarProducidos(dto);
 
         LocalDateTime now = AppTime.now();
         RutaProcesoCat ruta = rutaProcesoCatRepo.findByCategoria_CategoriaId(categoriaId)
@@ -144,6 +195,7 @@ public class RutaProcesoCatService {
         RutaProcesoCatVersion nuevaVersion = new RutaProcesoCatVersion();
         nuevaVersion.setRutaProcesoCat(ruta);
         nuevaVersion.setVersionNumber(rutaProcesoCatVersionRepo.findMaxVersionNumberByCategoriaId(categoriaId) + 1);
+        nuevaVersion.setRolesSchemaVersion(dto.getRolesSchemaVersion());
         nuevaVersion.setEstado(RutaProcesoCatVersion.Estado.VIGENTE);
         nuevaVersion.setVigenteDesde(now);
         nuevaVersion.setCreadoEn(now);
@@ -165,6 +217,9 @@ public class RutaProcesoCatService {
             node.setRequiereJornadaLaboral(nodeDto.isRequiereJornadaLaboral());
             for (String productoId : nodeDto.getSemiterminadoIds()) {
                 node.getSemiterminadosConsumidos().add(semisPorId.get(productoId));
+            }
+            for (String productoId : nodeDto.getSemiterminadoProducidoIds()) {
+                node.getSemiterminadosProducidos().add(producidosPorId.get(productoId));
             }
 
             if (nodeDto.getAreaOperativaId() != null) {
@@ -336,6 +391,7 @@ public class RutaProcesoCatService {
         dto.setCategoriaId(version.getRutaProcesoCat().getCategoria().getCategoriaId());
         dto.setVersionId(version.getId());
         dto.setVersionNumber(version.getVersionNumber());
+        dto.setRolesSchemaVersion(version.getRolesSchemaVersion());
         dto.setEstado(version.getEstado().name());
         dto.setVigenteDesde(version.getVigenteDesde());
         dto.setVigenteHasta(version.getVigenteHasta());
@@ -367,6 +423,11 @@ public class RutaProcesoCatService {
     }
 
     private void validateBaseVersion(RutaProcesoCatDTO dto, RutaProcesoCatVersion vigente) {
+        if (vigente != null && vigente.getRolesSchemaVersion() != null && dto.getRolesSchemaVersion() == null)
+            throw new IllegalStateException("La ruta ya utiliza roles por etapa. Actualice el cliente antes de guardar; no se permite volver al modelo legado.");
+        if (vigente != null && dto.getRolesSchemaVersion() != null
+                && (dto.getVersionId() == null || dto.getLayoutRevision() == null))
+            throw new IllegalStateException("Recargue la version vigente y su revision visual antes de guardar los roles.");
         if (dto.getVersionId() == null) {
             return;
         }
@@ -400,6 +461,12 @@ public class RutaProcesoCatService {
         dto.setRequiereJornadaLaboral(node.isRequiereJornadaLaboral());
         dto.setSemiterminadoIds(node.getSemiterminadosConsumidos().stream()
                 .map(SemiTerminado::getProductoId).sorted().toList());
+        dto.setSemiterminadoProducidoIds(node.getSemiterminadosProducidos().stream()
+                .map(SemiTerminado::getProductoId).sorted().toList());
+        dto.setSemiterminadosConsumidos(node.getSemiterminadosConsumidos().stream()
+                .sorted(Comparator.comparing(SemiTerminado::getProductoId)).map(this::toSemiterminadoCatalogo).toList());
+        dto.setSemiterminadosProducidos(node.getSemiterminadosProducidos().stream()
+                .sorted(Comparator.comparing(SemiTerminado::getProductoId)).map(this::toSemiterminadoCatalogo).toList());
 
         if (node.getAreaOperativa() != null) {
             dto.setAreaOperativaId(node.getAreaOperativa().getAreaId());
@@ -430,6 +497,8 @@ public class RutaProcesoCatService {
         if (dto == null) {
             throw new IllegalArgumentException("La ruta de proceso no puede estar vacía.");
         }
+        if (dto.getRolesSchemaVersion() != null && !Objects.equals(dto.getRolesSchemaVersion(), 1))
+            throw new IllegalArgumentException("La version de roles de la ruta no es compatible.");
 
         List<RutaProcesoNodeDTO> nodes = Optional.ofNullable(dto.getNodes()).orElse(Collections.emptyList());
         List<RutaProcesoEdgeDTO> edges = Optional.ofNullable(dto.getEdges()).orElse(Collections.emptyList());
@@ -445,13 +514,20 @@ public class RutaProcesoCatService {
         int almacenCount = 0;
 
         for (RutaProcesoNodeDTO node : nodes) {
+            if (node == null) throw new IllegalArgumentException("La ruta contiene un nodo vacio.");
+            if (dto.getRolesSchemaVersion() != null
+                    && (node.getSemiterminadoIds() == null || node.getSemiterminadoProducidoIds() == null))
+                throw new IllegalArgumentException("Cada etapa del modelo de roles debe declarar ambas listas de semiterminados.");
             String nodeId = normalizeId(node.getId());
-            if (nodeId == null) {
+            if (nodeId == null || nodeId.length() > 255) {
                 throw new IllegalArgumentException("Todos los nodos deben tener un identificador válido.");
             }
             if (nodesById.containsKey(nodeId)) {
                 throw new IllegalArgumentException("La ruta contiene nodos duplicados.");
             }
+            node.setId(nodeId);
+            if (!Double.isFinite(node.getPosicionX()) || !Double.isFinite(node.getPosicionY()))
+                throw new IllegalArgumentException("Las coordenadas de los nodos deben ser numeros finitos.");
             if (node.getAreaOperativaId() == null) {
                 throw new IllegalArgumentException("Todos los nodos deben tener un área operativa asignada.");
             }
@@ -486,8 +562,13 @@ public class RutaProcesoCatService {
         }
 
         for (RutaProcesoEdgeDTO edge : edges) {
+            if (edge == null) throw new IllegalArgumentException("La ruta contiene una conexion vacia.");
             String sourceId = normalizeId(edge.getSourceNodeId());
             String targetId = normalizeId(edge.getTargetNodeId());
+            edge.setSourceNodeId(sourceId);
+            edge.setTargetNodeId(targetId);
+            if (edge.getId() != null && edge.getId().length() > 255)
+                throw new IllegalArgumentException("El identificador de conexion no puede superar 255 caracteres.");
 
             if (sourceId == null || targetId == null) {
                 throw new IllegalArgumentException("Todas las conexiones deben tener origen y destino válidos.");
@@ -582,6 +663,8 @@ public class RutaProcesoCatService {
         if (processedNodes != nodesById.size()) {
             throw new IllegalArgumentException("La ruta debe ser un grafo acíclico dirigido (DAG).");
         }
+        dto.setNodes(nodes);
+        dto.setEdges(edges);
     }
 
     private String normalizeId(String rawId) {
@@ -622,6 +705,7 @@ public class RutaProcesoCatService {
         private int categoriaId;
         private Long versionId;
         private Integer versionNumber;
+        private Integer rolesSchemaVersion;
         private String estado;
         private LocalDateTime vigenteDesde;
         private LocalDateTime vigenteHasta;
@@ -672,6 +756,28 @@ public class RutaProcesoCatService {
         return result;
     }
 
+    private Map<String, SemiTerminado> validarProducidos(RutaProcesoCatDTO dto) {
+        Map<String, SemiTerminado> result = new LinkedHashMap<>();
+        for (RutaProcesoNodeDTO node : dto.getNodes()) {
+            List<String> ids = Optional.ofNullable(node.getSemiterminadoProducidoIds()).orElse(List.of());
+            if (dto.getRolesSchemaVersion() == null && !ids.isEmpty())
+                throw new IllegalArgumentException("Adopte explicitamente el modelo de roles antes de declarar semiterminados producidos.");
+            if (Objects.equals(node.getAreaOperativaId(), AreaOperativaInitializer.ALMACEN_GENERAL_ID) && !ids.isEmpty())
+                throw new IllegalArgumentException("Almacen General no admite semiterminados producidos por etapa.");
+            Set<String> unicos = new LinkedHashSet<>();
+            for (String raw : ids) {
+                String id = normalizeId(raw);
+                if (id == null || id.length() > 255 || !unicos.add(id)) throw new IllegalArgumentException("La lista de producidos contiene codigos vacios, demasiado largos o duplicados.");
+                if (node.getSemiterminadoIds().contains(id))
+                    throw new IllegalArgumentException("Una etapa no puede producir y consumir el mismo semiterminado: " + id);
+                result.computeIfAbsent(id, key -> semiTerminadoRepo.findById(key).orElseThrow(() ->
+                        new IllegalArgumentException("Semiterminado producido inexistente: " + key)));
+            }
+            node.setSemiterminadoProducidoIds(new ArrayList<>(unicos));
+        }
+        return result;
+    }
+
     @lombok.Data
     public static class RutaProcesoLayoutUpdateDTO {
         private Integer layoutRevision;
@@ -701,7 +807,12 @@ public class RutaProcesoCatService {
         private boolean hasRightHandle = true;
         private int duracionEstimadaMinutos = 0;
         private boolean requiereJornadaLaboral = true;
-        private List<String> semiterminadoIds = new ArrayList<>();
+        private List<String> semiterminadoIds;
+        private List<String> semiterminadoProducidoIds;
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        private List<SemiterminadoRutaCatalogoDTO> semiterminadosConsumidos;
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        private List<SemiterminadoRutaCatalogoDTO> semiterminadosProducidos;
     }
 
     @lombok.Data
@@ -720,4 +831,6 @@ public class RutaProcesoCatService {
     }
 
     public record SemiterminadoRutaOptionDTO(String productoId, String nombre, String unidadMedida) {}
+    public record SemiterminadoRutaCatalogoDTO(String productoId, String nombre, String unidadMedida,
+                                              boolean requiereOrdenFabricacion, boolean inventareable) {}
 }
