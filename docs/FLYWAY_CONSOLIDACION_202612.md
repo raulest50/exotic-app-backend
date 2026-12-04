@@ -143,9 +143,13 @@ tabla y en el respaldo completo, pero no forman parte del hash de seis campos.
    `<< Flyway Baseline >>`. Despues aplica `migrate()` y las verificaciones
    ordinarias. La raiz V1 queda por debajo de la baseline y no se ejecuta.
 8. Verificar historial nuevo, salud, cantidades e invariantes del negocio,
-   archivos y preservacion del historial archivado. Retirar la autorizacion
-   temporal. Los arranques siguientes verifican la misma procedencia y no
-   necesitan habilitar de nuevo la adopcion.
+   archivos y preservacion del historial archivado. Los arranques siguientes
+   verifican la misma procedencia y no necesitan habilitar de nuevo la adopcion.
+   El primer candidato inmutable del panel conserva el flag publico `true` en
+   su snapshot; el guard solo lo consulta cuando falta el historial publico.
+   Retirarlo requiere un nuevo snapshot revisado con el flag `false`, sin editar
+   configuracion privada ni reescribir solicitudes historicas. El ensayo CI
+   comprueba expresamente el segundo arranque sin esa autorizacion.
 
 El archivo SQL del operador y `Flyway.baseline()` son pasos distintos: no forman
 una unica transaccion. La pausa de escritores, el respaldo, la evidencia durable
