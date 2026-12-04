@@ -25,6 +25,21 @@ jobs:
           distribution: temurin
           problem-matcher: true
           cache: gradle
+      - name: Capture backend artifact identity
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          printf 'EXOTIC_VERSION_ORIGIN=github-actions\n' >> "$GITHUB_ENV"
+          printf 'EXOTIC_SOURCE_REVISION=%s\n' "$SOURCE_REVISION" >> "$GITHUB_ENV"
+          printf 'EXOTIC_SOURCE_COMMITTED_AT=%s\n' "$(git show -s --format=%cI "$SOURCE_REVISION")" >> "$GITHUB_ENV"
+          printf 'EXOTIC_SOURCE_DIRTY=false\n' >> "$GITHUB_ENV"
+          printf 'EXOTIC_BUILT_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          printf 'EXOTIC_CI_RUN_NUMBER=%s\n' "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          printf 'EXOTIC_CI_RUN_ID=%s\n' "$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+          printf 'EXOTIC_CI_RUN_ATTEMPT=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'EXOTIC_BUILD_RUN_ID=%s\n' "$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+          printf 'EXOTIC_BUILD_RUN_ATTEMPT=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Compile and package
         run: bash ./gradlew build -x test --no-daemon
       - name: Deployment-relevant unit regressions (no remote services)

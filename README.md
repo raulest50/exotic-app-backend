@@ -5,6 +5,37 @@ permite llevar control de inventarios, compras y produccion en una planta
 que manufactura diferentes referencias de productos capilares y cosmeticos 
 en general.
 
+## Versión del software
+
+`GET /api/system/version` devuelve los metadatos disponibles de la compilación
+en ejecución. Requiere autenticación y responde con `Cache-Control: no-store`.
+La información es independiente de la base de datos: incluye procedencia,
+commit, fecha del commit, fecha de construcción e identificadores opcionales
+de CI. Los campos ausentes o inválidos se devuelven como no disponibles.
+
+Gradle genera un recurso de metadatos durante `processResources`, tanto para
+una construcción local como para CI. La JVM carga esa instantánea; hacer un
+commit posterior no cambia la identidad del proceso ya iniciado. La ausencia
+de Git o de variables de CI no impide compilar por esta funcionalidad y un
+recurso de metadatos ausente no impide arrancar el servicio.
+
+Desde la raíz del repositorio, para consultar la última instantánea local:
+
+```powershell
+.\gradlew.bat versionInfo -q
+```
+
+La consulta no recompila ni modifica la fecha de construcción. Si todavía no
+existe una instantánea, primero se necesita una compilación. Una JVM iniciada
+antes de esa compilación puede continuar ejecutando su versión anterior.
+El nombre del JAR permanece `exotic-app-v1.jar`; la etiqueta de versión de la
+interfaz es independiente de ese nombre.
+
+El pipeline de [deployment](../exotic-app-deployment/docs/ci.md) incorpora el
+número del workflow fuente del backend y la revisión de aplicación mediante
+argumentos de build explícitos. No se obtiene la versión consultando GitHub
+desde cada petición del producto.
+
 
 ## Copiar archivos a remote
 
