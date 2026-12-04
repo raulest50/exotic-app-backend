@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "line": "schema-v1-202612",
+  "status": "prepared_from_verified_v135_ddl_and_exact_v136_v137_pending_live_adoption",
+  "source": {
+    "backendRevision": "5e387b557073f09e7bd4117b6bd0444df10a7eb8",
+    "postgres": "18.6 (Debian 18.6-1.pgdg12+2)",
+    "postgresImage": "docker.io/library/postgres:18-bookworm@sha256:41a369edc91d9bdd7a58be6bc71ea0f8f7a3f49e82818a9f0829021ea7840b7c",
+    "initialVersion": "135",
+    "initialSchemaSha256": "d8ec076dd16d8ad3fce7c80750e887c7f8c141642ec531022e6960f2d2b8f8a2",
+    "initialHistorySha256": "02850706b15e947ffb447ed9e1db2af723a587b25471200a1b52aaf893a09ae3",
+    "appliedMigrations": [
+      {
+        "path": "V136__registro_visitante_salida.sql",
+        "sha256": "8e347d8ab4cf1c29f2b9f205ba17cdd537c3f7aa4728a41f2d6fb48aeb6584aa",
+        "checksum": 153765501
+      },
+      {
+        "path": "V137__mps_of_lotes_entrega.sql",
+        "sha256": "9b3a26a4d49c490e7481d6b25a5de8c54010aadf587b275244e326f47fdb6bf8",
+        "checksum": 1070326820
+      }
+    ],
+    "targetVersion": "137",
+    "targetLiveSchemaSha256": "09aefe05c39bafffc698e0f74ebdfdc77f2b534186bec4edfb5a313650ef0408",
+    "targetHistorySha256": "4f4dd56bbc11d25937ddde0fe38672b559ed36fce6333a9cd26442ebcddc78c5"
+  },
+  "root": {
+    "path": "src/main/resources/db/migration-v1-202612/V001__esquema_actual_consolidado_202612.sql",
+    "sha256": "77bb55a9fa744a39abe4f5910c2fbbf022cf7772307a606c32191ed03f36caf3"
+  },
+  "excluded": [
+    "public.flyway_schema_history",
+    "business rows",
+    "large object contents",
+    "ownership/ACL/security labels",
+    "roles and credentials",
+    "historical data transformations"
+  ],
+  "normalization": [
+    "remove pg_dump session settings and psql restrict tokens",
+    "preserve public schema created by PostgreSQL/Flyway",
+    "transaction-local settings",
+    "explicit pg_trgm prerequisite"
+  ],
+  "evidence": {
+    "v136v137SqlOnDisposablePostgres": "passed",
+    "freshRootDdlEquivalence": "passed_full_ddl_after_three_reviewed_array_cast_representations",
+    "flywayHibernateImageRehearsal": "pending",
+    "liveAdoption": "not_run",
+    "freshRootBusinessSchemaSha256": "bb636eb89d6e587c2bc7546b76ae976556cf73d381f9fbbeb63bfda5a778b415",
+    "reviewedRepresentationChanges": [
+      {
+        "name": "mps_fabricacion_item_estado_check",
+        "kind": "CHECK",
+        "line": 3846,
+        "original": "    CONSTRAINT mps_fabricacion_item_estado_check CHECK (((estado)::text = ANY ((ARRAY['ACTIVO'::character varying, 'CANCELADO'::character varying])::text[]))),",
+        "restored": "    CONSTRAINT mps_fabricacion_item_estado_check CHECK (((estado)::text = ANY (ARRAY[('ACTIVO'::character varying)::text, ('CANCELADO'::character varying)::text]))),"
+      },
+      {
+        "name": "chk_mps_of_modelo",
+        "kind": "CHECK",
+        "line": 3942,
+        "original": "    CONSTRAINT chk_mps_of_modelo CHECK (((modelo_programacion)::text = ANY ((ARRAY['LEGADO_INICIO'::character varying, 'LOTES_ENTREGA'::character varying])::text[]))),",
+        "restored": "    CONSTRAINT chk_mps_of_modelo CHECK (((modelo_programacion)::text = ANY (ARRAY[('LEGADO_INICIO'::character varying)::text, ('LOTES_ENTREGA'::character varying)::text]))),"
+      },
+      {
+        "name": "ck_registro_visitante_estado",
+        "kind": "CHECK",
+        "line": 5239,
+        "original": "    CONSTRAINT ck_registro_visitante_estado CHECK (((estado)::text = ANY ((ARRAY['PENDIENTE_SALIDA'::character varying, 'SALIO'::character varying, 'SIN_SEGUIMIENTO'::character varying])::text[]))),",
+        "restored": "    CONSTRAINT ck_registro_visitante_estado CHECK (((estado)::text = ANY (ARRAY[('PENDIENTE_SALIDA'::character varying)::text, ('SALIO'::character varying)::text, ('SIN_SEGUIMIENTO'::character varying)::text]))),"
+      }
+    ],
+    "objectInventory": {
+      "tables": 160,
+      "sequences": 134,
+      "indexesIncludingConstraints": 472
+    }
+  },
+  "productionChanged": false
+}

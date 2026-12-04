@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "line": "schema-v1-202612",
+  "rootScript": "V001__esquema_actual_consolidado_202612.sql",
+  "rootSha256": "77bb55a9fa744a39abe4f5910c2fbbf022cf7772307a606c32191ed03f36caf3",
+  "sourceVersion": "137",
+  "sourceHistorySha256": "4f4dd56bbc11d25937ddde0fe38672b559ed36fce6333a9cd26442ebcddc78c5",
+  "sourceSchemaSha256": "09aefe05c39bafffc698e0f74ebdfdc77f2b534186bec4edfb5a313650ef0408",
+  "adoptionDatabase": "exotic_staging"
+}

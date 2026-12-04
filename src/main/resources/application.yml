@@ -108,3 +108,29 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+
+---
+# Corte V137: instalacion nueva o adopcion explicita y verificada de staging.
+spring:
+  config:
+    activate:
+      on-profile: schema-v1-202612
+  flyway:
+    enabled: true
+    locations: classpath:db/migration-v1-202612
+    default-schema: public
+    schemas: public
+    baseline-on-migrate: false
+    baseline-version: 1
+    validate-on-migrate: true
+    validate-migration-naming: true
+    fail-on-missing-locations: true
+    clean-disabled: true
+    out-of-order: false
+    placeholder-replacement: false
+  jpa:
+    hibernate:
+      ddl-auto: validate
+exotic:
+  schema-202612:
+    staging-adoption-enabled: ${EXOTIC_SCHEMA_202612_STAGING_ADOPTION_ENABLED:false}
