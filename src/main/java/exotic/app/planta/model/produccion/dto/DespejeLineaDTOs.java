@@ -1,5 +1,6 @@
 package exotic.app.planta.model.produccion.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import exotic.app.planta.model.produccion.despeje.ItemPlantillaDespeje.Tipo;
 import exotic.app.planta.model.produccion.despeje.ItemPlantillaDespeje.Valor;
 import java.math.BigDecimal;
@@ -16,8 +17,8 @@ public final class DespejeLineaDTOs {
                          long revisionContexto, boolean antecedenteConocido,
                          Long ultimoLoteId, String ultimoLoteNumero, Long ocupanteSeguimientoId,
                          Long ocupanteOperacionId, long version) {}
-    public record ConfigRequest(Boolean requiereDespeje, Boolean requiereRevision,
-                                Boolean confirmaLineaExclusiva, Long version) {}
+    @JsonIgnoreProperties("confirmaLineaExclusiva")
+    public record ConfigRequest(Boolean requiereDespeje, Boolean requiereRevision, Long version) {}
     public record ItemRequest(Integer orden, String texto, Tipo tipo, Boolean obligatorio,
                               Boolean permiteNa, Valor respuestaConforme, BigDecimal minimo, BigDecimal maximo) {}
     public record Item(Long id, int orden, String texto, Tipo tipo, boolean obligatorio,

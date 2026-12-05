@@ -43,8 +43,7 @@ public class PlantillaDespejeService {
             throw conflicto("Termine la ocupación actual antes de cambiar la política de revisión.");
         if (request.requiereDespeje() && !area.isRequiereDespeje()) {
             if (areaId == -1) throw new IllegalArgumentException("Almacén general no admite despeje de línea.");
-            if (!Boolean.TRUE.equals(request.confirmaLineaExclusiva()))
-                throw new IllegalArgumentException("Confirme que el área corresponde a una única línea física exclusiva.");
+            // Activar el despeje establece la exclusividad física como regla del área.
             area.setDespejeLineaExclusivaConfirmada(true);
         }
         // El requisito de inicio es inmediato; no modifica el contexto físico ni las evidencias.
