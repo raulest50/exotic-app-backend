@@ -6,6 +6,24 @@ los cambios concurrentes de visitantes no pertenecen al corte. Los incrementos
 posteriores de esta linea seran nuevas migraciones V002 y siguientes; no se
 copiaran automaticamente migraciones de otras lineas.
 
+Los incrementos actuales de `db/migration-v1-202612` son:
+
+| Incremento | Cambio | Equivalente en la linea historica |
+| --- | --- | --- |
+| V002 | Roles de ruta de proceso por etapa | V139 |
+| V003 | Configuracion de privacidad de visitantes | V138 |
+
+V003 conserva el SQL revisado de V138 en una migracion independiente; crea
+`visitantes_configuracion` y su borrador deshabilitado sin modificar visitas
+historicas. No altera la raiz V001, `lineage.json`, V002 ni el archivo V137.
+Cada base ejecuta solo la ubicacion de su linea. La instalacion nueva aplica
+V001, V002 y V003; una base ya adoptada en V1 agrega V002 y V003 conservando
+su baseline y archivo. No necesita volver a preparar ni baselinar la adopcion.
+Hibernate permanece en `validate` y requiere la tabla de configuracion antes
+de completar el arranque. La admision y el ensayo de deployment deben reconocer
+estos incrementos y verificar el primer arranque y un reinicio sin pendientes;
+la presencia de V003 en el repositorio no acredita su ejecucion en staging.
+
 El manifiesto `docs/flyway/consolidacion-v1-202612.manifest.json` registra la
 evidencia disponible al preparar la raiz. Los resultados posteriores de CI y
 la adopcion real se registran en el repositorio de deployment,

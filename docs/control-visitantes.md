@@ -20,8 +20,12 @@ visitantes no concede por sí solo acceso a esta configuración.
 versión anterior devuelve 409 y exige recargar; no sobrescribe los cambios de
 otra persona. Ambas operaciones requieren autenticación y el nivel correspondiente.
 
-V138 crea una configuración única, deshabilitada, con una política base editable
-y contactos vacíos. Es posible guardar un borrador; para habilitar el registro
+`db/migration/V138__configuracion_privacidad_visitantes.sql`, en la línea
+histórica, y `db/migration-v1-202612/V003__configuracion_privacidad_visitantes.sql`,
+en la línea consolidada `schema-v1-202612`, crean la misma configuración única,
+deshabilitada, con una política base editable y contactos vacíos. Son incrementos
+equivalentes revisados para ubicaciones Flyway excluyentes; cada base ejecuta
+únicamente el de su línea. Es posible guardar un borrador; para habilitar el registro
 público deben completarse responsable, contacto, teléfono y política. El texto
 base debe revisarse para ajustarlo a las prácticas de la empresa. No se inventan
 teléfonos ni correos, ni se conceden accesos automáticamente.
@@ -41,8 +45,13 @@ las variables no vuelven a habilitarla. El aviso público no expone borradores n
 metadatos administrativos. Sin configuración habilitada responde
 `disponible=false`; el POST devuelve 503 sin insertar registros.
 
-Aplicar V138 y desplegar los cambios coordinadamente mediante el procedimiento
-autorizado. El nuevo campo público `politicaTexto` amplía la respuesta de
+Aplicar V138 en la línea histórica o V003 después de V002 en la consolidada, y
+desplegar los cambios coordinadamente mediante el procedimiento autorizado.
+No activar ambas ubicaciones ni editar la raíz consolidada para añadir esta tabla.
+Hibernate permanece en `validate`: el backend requiere `visitantes_configuracion`
+también cuando el registro público está deshabilitado. La admisión de deployment
+debe acreditar la migración de la línea seleccionada antes de activar la imagen.
+El nuevo campo público `politicaTexto` amplía la respuesta de
 `GET /api/public/visitantes/aviso`; no cambia los campos del POST. La suite
 contractual E2E consume estos contratos y no se ha ejecutado en esta iteración.
 
