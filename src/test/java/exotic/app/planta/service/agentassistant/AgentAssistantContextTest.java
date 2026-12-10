@@ -1,5 +1,6 @@
 package exotic.app.planta.service.agentassistant;
 
+import exotic.app.planta.config.AppTime;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.MappedSuperclass;
@@ -24,6 +25,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -69,6 +73,36 @@ class AgentAssistantContextTest {
         assertThat(context(DOMAIN, MODEL + " Revisión de modelo.").version()).isNotEqualTo(baseline.version());
     }
 
+    @Test void audienceFilteringDoesNotMutateTheSharedKnowledgeOrBaseFingerprint() {
+        var context = context(DOMAIN, MODEL);
+        String version = context.version();
+        String stock = context.instructions(Set.of("asistente_stock", "asistente_stock_lotes"));
+        String products = context.instructions(Set.of("asistente_productos", "asistente_materiales"));
+        String marker = "\nCATALOGO_EJECUTABLE_ACTUAL\n";
+
+        assertThat(stock).contains(DOMAIN, MODEL).endsWith(
+                ReadOnlyAssistantSql.catalog(Set.of("asistente_stock", "asistente_stock_lotes")));
+        assertThat(stock.substring(stock.lastIndexOf(marker))).doesNotContain(
+                "asistente_productos", "asistente_ordenes_produccion", "asistente_reportes_produccion");
+        assertThat(products).endsWith(ReadOnlyAssistantSql.catalog(Set.of("asistente_productos", "asistente_materiales")));
+        assertThat(products.substring(products.lastIndexOf(marker))).doesNotContain(
+                "asistente_stock", "asistente_movimientos", "asistente_ordenes_fabricacion");
+        assertThat(context.instructions()).endsWith(ReadOnlyAssistantSql.catalog());
+        assertThat(context.version()).isEqualTo(version);
+    }
+
+    @Test void theBusinessDateComesFromTheServerClockInBogotaRatherThanUtcOrTheQuestion() {
+        Clock previous = AppTime.clock();
+        try {
+            AppTime.setClock(Clock.fixed(Instant.parse("2026-12-10T03:30:00Z"), ZoneId.of("America/Bogota")));
+            String prompt = context(DOMAIN, MODEL).instructions(Set.of("asistente_reportes_produccion"));
+            assertThat(prompt).contains("2026-12-09", "America/Bogota");
+            assertThat(prompt).endsWith(ReadOnlyAssistantSql.catalog(Set.of("asistente_reportes_produccion")));
+        } finally {
+            AppTime.setClock(previous);
+        }
+    }
+
     @Test void invalidDocumentsFailClosedInEitherContextPosition() {
         for (Resource invalid : List.of(resource(""), resource(" \n\t "),
                 new ByteArrayResource(new byte[]{(byte) 0xc3, (byte) 0x28}))) {
@@ -100,7 +134,7 @@ class AgentAssistantContextTest {
     }
 
     @Test void assembledContextCannotMakeTheCompilerAcceptBusinessTablesOrWrites() {
-        // Business knowledge is deliberately richer than the executable product/material view.
+        // Business knowledge does not authorize physical tables or bypass the curated executable views.
         var context = context(DOMAIN, MODEL);
         assertThat(context.instructions()).contains("OrdenProduccion");
         for (String sql : List.of("SELECT orden_id FROM ordenes_produccion LIMIT 10",

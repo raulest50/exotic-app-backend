@@ -13,6 +13,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -41,7 +42,13 @@ public class AgentAssistantQueryRepository {
                     query.setQueryTimeout(5);
                     query.setFetchSize(50);
                     query.setMaxRows(plan.rowLimit() + 1);
-                    for (int i = 0; i < plan.parameters().size(); i++) query.setObject(i + 1, plan.parameters().get(i));
+                    for (int i = 0; i < plan.parameters().size(); i++) {
+                        Object value = plan.parameters().get(i);
+                        // PostgreSQL infers a bound string's type from its approved column (text/date/timestamp).
+                        // Values remain protocol parameters, including strings that resemble SQL.
+                        if (value instanceof String) query.setObject(i + 1, value, Types.OTHER);
+                        else query.setObject(i + 1, value);
+                    }
                     try (ResultSet results = query.executeQuery()) { return collect(results, plan.rowLimit()); }
                 }
             } finally {

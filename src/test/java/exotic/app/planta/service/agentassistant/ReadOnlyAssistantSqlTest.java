@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,6 +36,54 @@ class ReadOnlyAssistantSqlTest {
         assertThat(plan.rowLimit()).isEqualTo(200);
     }
 
+    @Test
+    void eachBusinessViewCanBeCountedWithoutGrantingAnotherView() {
+        var tables = Set.of("asistente_productos", "asistente_materiales", "asistente_stock",
+                "asistente_stock_lotes", "asistente_movimientos", "asistente_transacciones",
+                "asistente_ordenes_produccion", "asistente_ordenes_fabricacion", "asistente_reportes_produccion");
+        assertThat(ReadOnlyAssistantSql.tableNames()).containsAll(tables);
+        for (String table : tables) {
+            var plan = ReadOnlyAssistantSql.compile("SELECT COUNT(*) AS total FROM " + table, Set.of(table));
+            assertThat(plan.table()).isEqualTo(table);
+            assertThat(plan.rowLimit()).isEqualTo(200);
+            assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(
+                    "SELECT COUNT(*) AS total FROM " + table, Set.of()))
+                    .as("A known view still requires an explicit grant: %s", table)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void aProductsOnlyCatalogCannotCompileStockOrProductionQueries() {
+        Set<String> products = Set.of("asistente_productos", "asistente_materiales");
+        for (String table : Set.of("asistente_stock", "asistente_stock_lotes", "asistente_movimientos",
+                "asistente_transacciones", "asistente_ordenes_produccion", "asistente_ordenes_fabricacion",
+                "asistente_reportes_produccion")) {
+            assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(
+                    "SELECT COUNT(*) AS total FROM " + table, products))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void aCatalogDescriptionContainsOnlyTheGrantedExecutableViews() {
+        String catalog = ReadOnlyAssistantSql.catalog(Set.of("asistente_movimientos"));
+        assertThat(catalog).contains("asistente_movimientos");
+        assertThat(catalog).doesNotContain("asistente_productos", "asistente_materiales", "asistente_stock",
+                "asistente_transacciones", "asistente_ordenes_produccion", "asistente_reportes_produccion");
+    }
+
+    @Test
+    void grantingTwoViewsStillDoesNotAllowAJoinOrASecondStatement() {
+        Set<String> granted = Set.of("asistente_stock", "asistente_movimientos");
+        assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(
+                "SELECT nombre FROM asistente_stock JOIN asistente_movimientos ON TRUE", granted))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(
+                "SELECT nombre FROM asistente_stock; SELECT nombre FROM asistente_movimientos", granted))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "DELETE FROM asistente_productos",
@@ -63,7 +112,17 @@ class ReadOnlyAssistantSqlTest {
             "SELECT nombre FROM asistente_productos LIMIT -1",
             "SELECT nombre FROM asistente_productos LIMIT 1 OFFSET 10",
             "SELECT nombre FROM asistente_productos WHERE nombre = E'x'",
-            "SELECT nombre FROM asistente_productos WHERE nombre = 'x' garbage"
+            "SELECT nombre FROM asistente_productos WHERE nombre = 'x' garbage",
+            "SELECT cantidad FROM movimientos",
+            "SELECT orden_id FROM public.ordenes_produccion",
+            "SELECT * FROM asistente_movimientos",
+            "SELECT usuario_id FROM asistente_transacciones",
+            "SELECT costo FROM asistente_stock",
+            "SELECT reportado_por_id FROM asistente_reportes_produccion",
+            "SELECT pg_sleep(10) FROM asistente_stock",
+            "SELECT nombre FROM asistente_stock FOR UPDATE",
+            "DELETE FROM asistente_reportes_produccion",
+            "SELECT nombre FROM asistente_stock UNION SELECT nombre FROM asistente_productos"
     })
     void rejectsEveryUnsupportedNodeRatherThanExecutingRawModelText(String sql) {
         assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(sql)).isInstanceOf(IllegalArgumentException.class);

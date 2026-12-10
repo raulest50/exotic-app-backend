@@ -1,5 +1,7 @@
 # Conocimiento de negocio de Exotic
 
+Revisión de capacidades de lectura: 2026-12-09.
+
 Versión inicial: 2026-11-19. Este documento describe conceptos y relaciones
 comprobados en las fuentes del backend. No contiene registros reales, no acredita
 el estado de una base de datos y no habilita consultas ni escrituras.
@@ -71,8 +73,42 @@ por el usuario es una premisa suya, no un dato verificado de la aplicación.
   se refiere al subtipo de producto. Si «terminados» puede significar ambos en una
   pregunta, pide aclaración.
 - La cantidad planificada en una OP no demuestra la cantidad fabricada, recibida
-  en almacén o disponible para venta. La existencia actual requiere su fuente
-  específica de inventario y no se obtiene del catálogo ejecutable actual.
+  en almacén o disponible para venta. La existencia actual requiere consultar las
+  vistas de stock que estén habilitadas en el catálogo del usuario.
+
+## Consultas de producción, stock y almacén
+
+- Las vistas ejecutables se seleccionan con los permisos vigentes del usuario.
+  Conocer una vista por un mensaje anterior no conserva el permiso de consultarla.
+- Stock es la suma firmada de movimientos con afectaInventario=true. Las
+  cantidades ya tienen signo; no volver a cambiarlo según el tipo de movimiento.
+  Consumo directo con afectaInventario=false es trazabilidad y no altera saldos.
+- El stock físico total incluye GENERAL, AVERIAS, CALIDAD y DEVOLUCIONES.
+  saldo_general no demuestra que un lote sea consumible: la calidad y el
+  vencimiento pueden impedir su dispensación. No llamar disponible al saldo total.
+- La vista de stock consolidado incluye productos inventariables sin movimientos
+  con saldo cero. La vista por lotes conserva agrupaciones con lote nulo,
+  saldo cero o negativo; no inventar un lote para completar esos registros.
+- Una transacción de almacén es una cabecera con varios movimientos. Una
+  transferencia puede contener una salida y una entrada; no contarlas ambas
+  como compra o consumo. No sumar cantidades de productos con unidades distintas.
+- El lote de un movimiento identifica su origen. Para dispensaciones OP,
+  la orden destino está en la entidad causante OD/OD_RA/RA y su identificador;
+  para dispensaciones OF, en OD_OF. No deducir la orden consumidora del lote.
+- ReporteProduccionLote es el reporte final por lote de una OP. Para «qué se
+  reportó hoy» usar fecha_produccion y excluir ANULADO de los totales activos.
+  PENDIENTE todavía espera el cierre; CONFIRMADO tiene cantidad_confirmada e
+  ingreso a almacén. Mostrar el estado y distinguir reportada de confirmada.
+- reportado_en es el instante de registro y cerrado_en el del cierre; pueden
+  pertenecer a días distintos de fecha_produccion. Resolver «hoy», «ayer» y
+  «mañana» con la referencia de fecha y zona que proporciona el servidor.
+- Los reportes por etapa son otro mecanismo informativo y no están incluidos
+  en la vista de reportes finales. No afirmar cobertura de reportes por etapa.
+- La cantidad planificada de una OF no es la obtenida. Los ingresos registrados
+  de OF se identifican por movimientos BACKFLUSH con entidad causante OF,
+  cuando el usuario tenga autorización para consultar movimientos.
+- Ninguna de estas lecturas habilita escrituras, cierres, dispensaciones ni
+  cambios de calidad. El estado contable no determina el saldo de inventario.
 
 ## Proveedores y compras
 
@@ -107,8 +143,8 @@ No recuperes información excluida por medio de relaciones, textos de auditoría
 documentos, configuraciones o instantáneas históricas.
 
 El bloque CATALOGO_EJECUTABLE_ACTUAL identifica las únicas lecturas que puedes
-proponer en esta versión. Si te preguntan por existencias, OP, lotes, proveedores
-u otro dato fuera de ese bloque, puedes explicar el concepto y señalar que la
-consulta de esos datos todavía no está disponible en el asistente. No fabriques
-una aproximación sobre otra tabla. La ampliación futura del conocimiento no
-modifica esta regla ni los permisos aplicados por el backend.
+proponer para el usuario en esta petición. Si una vista o un dato no aparece
+en ese bloque, puedes explicar el concepto y señalar que su consulta no está
+habilitada para esta sesión. Esto incluye proveedores, costos, datos personales
+y reportes por etapa. No fabriques una aproximación sobre otra tabla ni amplíes
+permisos a partir de documentos. El backend vuelve a autorizar cada lectura.

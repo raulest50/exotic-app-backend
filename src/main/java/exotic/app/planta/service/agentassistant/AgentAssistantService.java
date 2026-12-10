@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,12 +117,12 @@ public class AgentAssistantService {
         try {
             acquiredTurn = inferenceTurn.tryAcquire(30, TimeUnit.SECONDS);
             if (!acquiredTurn) throw error(HttpStatus.TOO_MANY_REQUESTS, "El asistente sigue ocupado. Conserva tu pregunta e intenta de nuevo.");
-            requireCatalog(authentication); // Access can change while this user waits in the queue.
+            User catalogActor = requireCatalog(authentication); // Access can change while this user waits in the queue.
             requireEnabled();
             long epoch = connectionEpoch();
             turns.add(new AssistantAiGateway.Turn("user", message));
-            String response = generate(turns);
-            requireCatalog(authentication); // Permission changes while waiting for OpenAI take effect here.
+            String response = generate(turns, allowedTables(catalogActor));
+            User currentActor = requireCatalog(authentication); // Permission changes while waiting for OpenAI take effect here.
             if (epoch != connectionEpoch()) throw error(HttpStatus.CONFLICT, "El servicio cambió durante la respuesta. Solicita una nueva propuesta.");
             JsonNode answer;
             try (JsonParser parser = mapper.createParser(response)) {
@@ -137,9 +138,9 @@ public class AgentAssistantService {
             if (kind.equals("answer")) return new ChatResponse(explanation, null);
             if (!kind.equals("query")) throw error(HttpStatus.BAD_GATEWAY, "La IA devolvió una operación no admitida.");
             ReadOnlyAssistantSql.CompiledQuery plan;
-            try { plan = ReadOnlyAssistantSql.compile(answer.path("sql").asText()); }
+            try { plan = ReadOnlyAssistantSql.compile(answer.path("sql").asText(), allowedTables(currentActor)); }
             catch (IllegalArgumentException ex) {
-                return new ChatResponse(READ_ONLY_MESSAGE + " La propuesta de la IA no cumple los límites permitidos y no se ejecutó. Puedes reformular la pregunta sobre productos o materiales.", null);
+                return new ChatResponse("La propuesta de la IA no cumple el catálogo y los permisos de lectura vigentes. No se ejecutó ninguna consulta. Puedes reformular la pregunta.", null);
             }
             if (proposals.size() >= 128 || proposals.values().stream().filter(p -> p.owner.equals(actor.getId())).count() >= 8)
                 throw error(HttpStatus.TOO_MANY_REQUESTS, "Hay demasiadas propuestas pendientes. Espera a que expiren antes de continuar.");
@@ -168,14 +169,18 @@ public class AgentAssistantService {
         requireBackupPermission(actor);
         cleanup();
         RunningOperation existing = operations.get(proposalId);
-        if (existing != null && existing.owner.equals(actor.getId())) return existing.view();
+        if (existing != null && existing.owner.equals(actor.getId())) {
+            requireTable(authentication, existing.table);
+            return existing.view();
+        }
         Proposal proposal = proposals.get(proposalId);
         if (proposal == null || !proposal.owner.equals(actor.getId()) || !Instant.now().isBefore(proposal.expires)
                 || proposal.epoch != connectionEpoch())
             throw error(HttpStatus.NOT_FOUND, "La propuesta no existe o expiró. Solicita una nueva.");
         if (operations.size() >= 128 || operations.values().stream().anyMatch(op -> op.owner.equals(actor.getId()) && op.pending()))
             throw error(HttpStatus.TOO_MANY_REQUESTS, "Ya existe una consulta en curso o se alcanzó el límite temporal de operaciones.");
-        RunningOperation operation = new RunningOperation(proposalId, actor.getId(), proposal.plan.preview());
+        requireTable(authentication, proposal.plan.table());
+        RunningOperation operation = new RunningOperation(proposalId, actor.getId(), proposal.plan.preview(), proposal.plan.table());
         operations.put(proposalId, operation);
         try { workers.execute(() -> run(authentication, proposal, operation)); }
         catch (java.util.concurrent.RejectedExecutionException ex) {
@@ -193,6 +198,7 @@ public class AgentAssistantService {
         cleanup();
         RunningOperation operation = operations.get(operationId);
         if (operation == null || !operation.owner.equals(owner)) throw error(HttpStatus.NOT_FOUND, "No se encontró la operación.");
+        requireTable(authentication, operation.table);
         return operation.view();
     }
 
@@ -203,7 +209,7 @@ public class AgentAssistantService {
                 return;
             }
             if (!operation.pending() || proposal.epoch != connectionEpoch()) return;
-            User actor = requireCatalog(authentication);
+            User actor = requireTable(authentication, proposal.plan.table());
             requireEnabled();
             requireBackupPermission(actor);
             var backup = backups.createJob(actor);
@@ -227,7 +233,7 @@ public class AgentAssistantService {
                     return;
                 }
             }
-            User current = requireCatalog(authentication);
+            User current = requireTable(authentication, proposal.plan.table());
             requireBackupPermission(current);
             requireEnabled();
             if (!Instant.now().isBefore(proposal.expires)) {
@@ -236,7 +242,7 @@ public class AgentAssistantService {
             }
             if (!operation.pending() || proposal.epoch != connectionEpoch()) return;
             QueryResult result = queries.execute(proposal.plan);
-            requireCatalog(authentication); // Revoked access also prevents returning collected rows.
+            requireTable(authentication, proposal.plan.table()); // Revoked table access also prevents returning collected rows.
             if (operation.pending() && proposal.epoch == connectionEpoch()) operation.complete(result);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -248,12 +254,40 @@ public class AgentAssistantService {
 
     private User requireCatalog(Authentication authentication) {
         User user = access.requireRead(authentication);
-        if (!master(user)) {
-            int level = UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "CONSULTA_PRODUCTOS")
-                    .orElseGet(() -> UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "MAIN").orElse(0));
-            if (level < 1) throw error(HttpStatus.FORBIDDEN, "Necesitas permiso de consulta de Productos para este catálogo del asistente.");
-        }
+        if (allowedTables(user).isEmpty()) throw error(HttpStatus.FORBIDDEN,
+                "Necesitas un permiso de consulta de Productos, Stock, Producción o reportes de almacén para el catálogo del asistente.");
         return user;
+    }
+
+    private User requireTable(Authentication authentication, String table) {
+        User user = requireCatalog(authentication);
+        if (!allowedTables(user).contains(table)) throw error(HttpStatus.FORBIDDEN,
+                "No tienes permiso vigente para consultar esta información desde el asistente.");
+        return user;
+    }
+
+    /** An assistant grant never implies access to the business modules it can describe. */
+    private Set<String> allowedTables(User user) {
+        if (master(user)) return ReadOnlyAssistantSql.tableNames();
+        Set<String> tables = new LinkedHashSet<>();
+        int products = UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "CONSULTA_PRODUCTOS")
+                .orElseGet(() -> UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "MAIN").orElse(0));
+        if (products >= 1) tables.addAll(Set.of("asistente_productos", "asistente_materiales"));
+        if (canRead(user, ModuloSistema.STOCK, "CONSOLIDADO"))
+            tables.addAll(Set.of("asistente_stock", "asistente_stock_lotes"));
+        if (canRead(user, ModuloSistema.STOCK, "KARDEX")) tables.add("asistente_movimientos");
+        if (canRead(user, ModuloSistema.STOCK, "HISTORIAL_TRANSACCIONES_ALMACEN")) tables.add("asistente_transacciones");
+        if (canRead(user, ModuloSistema.PRODUCCION, "HISTORIAL")) tables.add("asistente_ordenes_produccion");
+        if (canRead(user, ModuloSistema.PRODUCCION, "CREAR_ORDEN_FABRICACION", "PROGRAMACION_MPS_OF", "APROBACION_MPS_OF"))
+            tables.add("asistente_ordenes_fabricacion");
+        if (canRead(user, ModuloSistema.TRANSACCIONES_ALMACEN, "INGRESO_PRODUCTO_TERMINADO"))
+            tables.add("asistente_reportes_produccion");
+        return Set.copyOf(tables);
+    }
+
+    private static boolean canRead(User user, ModuloSistema module, String... tabs) {
+        for (String tab : tabs) if (UserAccessEvaluator.tabNivel(user, module, tab).orElse(0) >= 1) return true;
+        return false;
     }
 
     private void requireBackupPermission(User user) {
@@ -270,10 +304,10 @@ public class AgentAssistantService {
             throw error(HttpStatus.SERVICE_UNAVAILABLE, "El asistente no tiene un proveedor de IA habilitado.");
     }
 
-    private String generate(List<AssistantAiGateway.Turn> turns) {
+    private String generate(List<AssistantAiGateway.Turn> turns, Set<String> tables) {
         try {
             return gateway.orElseThrow(() -> error(HttpStatus.SERVICE_UNAVAILABLE,
-                    "El asistente no tiene un proveedor de IA habilitado.")).generate(instructions(), turns);
+                    "El asistente no tiene un proveedor de IA habilitado.")).generate(context.instructions(tables), turns);
         } catch (ResponseStatusException ex) {
             // Provider diagnostics remain outside the public API.
             if (ex.getStatusCode().value() == 429)
@@ -299,10 +333,6 @@ public class AgentAssistantService {
         Instant now = Instant.now();
         proposals.values().removeIf(p -> !now.isBefore(p.expires));
         operations.values().removeIf(op -> !op.pending() && !now.isBefore(op.created.plus(OPERATION_TTL)));
-    }
-
-    private String instructions() {
-        return context.instructions();
     }
 
     private static ResponseStatusException error(HttpStatus status, String message) { return new ResponseStatusException(status, message); }
@@ -332,12 +362,15 @@ public class AgentAssistantService {
         private final String id;
         private final Long owner;
         private final String sql;
+        private final String table;
         private final Instant created = Instant.now();
         private String state = "BACKING_UP";
         private String message = "Generando respaldo previo; la consulta todavía no se ejecutó.";
         private String backupId;
         private QueryResult result;
-        private RunningOperation(String id, Long owner, String sql) { this.id = id; this.owner = owner; this.sql = sql; }
+        private RunningOperation(String id, Long owner, String sql, String table) {
+            this.id = id; this.owner = owner; this.sql = sql; this.table = table;
+        }
         private synchronized boolean pending() { return state.equals("BACKING_UP"); }
         private synchronized void setBackup(String id) { backupId = id; }
         private synchronized void complete(QueryResult value) {

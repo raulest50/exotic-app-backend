@@ -1,45 +1,235 @@
 package exotic.app.planta.service.agentassistant;
 
+import exotic.app.planta.model.inventarios.Movimiento;
+import exotic.app.planta.model.inventarios.TransaccionAlmacen;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** A complete, deliberately small SELECT grammar. Model text is never executed. */
 public final class ReadOnlyAssistantSql {
     public static final int MAX_ROWS = 200;
-    private static final Set<String> COMMON = Set.of("producto_id", "nombre", "tipo_producto",
-            "tipo_unidades", "inventareable", "stock_minimo", "fecha_creacion");
-    private static final Set<String> MATERIAL = Set.of("tipo_material", "punto_reorden", "consumo_directo");
     private static final Set<String> FUNCTIONS = Set.of("count", "sum", "avg", "min", "max", "lower", "upper");
+    private static final Map<String, TableDefinition> TABLES = definitions();
 
     private ReadOnlyAssistantSql() { }
 
     public static CompiledQuery compile(String proposal) {
-        return new Parser(proposal).parse();
+        return compile(proposal, tableNames());
     }
 
+    public static CompiledQuery compile(String proposal, Set<String> allowedTables) {
+        return new Parser(proposal, allowedTables).parse();
+    }
+
+    public static Set<String> tableNames() { return TABLES.keySet(); }
+
     public static String catalog() {
-        return """
-                Tablas virtuales autorizadas (no existen otras para este asistente):
-                asistente_productos: producto_id(texto), nombre(texto), tipo_producto(M/S/T),
-                  tipo_unidades(KG/G/L/ML/U), inventareable(booleano), stock_minimo(número), fecha_creacion(fecha).
-                asistente_materiales: las mismas columnas, más tipo_material(1 materia prima, 2 empaque),
-                  punto_reorden(número; -1 indica ignorar alerta), consumo_directo(booleano).
-                No hay existencias actuales ni órdenes en este catálogo. No inferir faltantes de stock_minimo.
-                No sumar cantidades de unidades distintas; agrupar por tipo_unidades.
+        return catalog(tableNames());
+    }
+
+    /** The same registry supplies both the prompt and the compiler's allowed projection. */
+    public static String catalog(Set<String> allowedTables) {
+        StringBuilder result = new StringBuilder("Tablas virtuales autorizadas para este usuario:\n");
+        TABLES.forEach((name, definition) -> {
+            if (!allowedTables.contains(name)) return;
+            result.append(name).append(": ")
+                    .append(definition.columns.entrySet().stream()
+                            .map(column -> column.getKey() + "(" + column.getValue() + ")")
+                            .collect(Collectors.joining(", ")))
+                    .append(".\n").append(definition.notes).append('\n');
+        });
+        return result.append("""
+                Ninguna otra tabla o columna está autorizada. No inferir permisos por el historial.
+                No sumar cantidades de unidades distintas; agrupar por producto y tipo_unidades.
+                Fechas: literales ISO 'YYYY-MM-DD'; para un día en una columna con hora usar
+                >= 'YYYY-MM-DD' AND < 'día siguiente'. No usar funciones de fecha ni CURRENT_DATE.
                 SQL admitido: un SELECT sobre UNA tabla virtual, columnas explícitas, AS alias,
                 WHERE con comparaciones, AND/OR/NOT, paréntesis, LIKE/ILIKE, IN y IS NULL;
                 GROUP BY, ORDER BY y LIMIT. COUNT(*), COUNT(DISTINCT columna), SUM/AVG/MIN/MAX/LOWER/UPPER.
                 Identificadores sin comillas, literales de texto con comillas simples. Máximo 200 filas.
                 No usar SELECT *, WITH, JOIN, subconsultas, UNION, casts, esquemas, comentarios ni otras funciones.
-                """;
+                """).toString();
     }
 
-    public record CompiledQuery(String sql, List<Object> parameters, int rowLimit, String preview) {
+    public record CompiledQuery(String sql, List<Object> parameters, int rowLimit, String preview, String table) {
         public CompiledQuery { parameters = List.copyOf(parameters); }
+    }
+
+    private record TableDefinition(Map<String, String> columns, String sql, String notes) { }
+
+    private static TableDefinition table(String sql, String notes, String... fields) {
+        Map<String, String> columns = new LinkedHashMap<>();
+        for (String field : fields) {
+            int separator = field.indexOf(':');
+            columns.put(field.substring(0, separator), field.substring(separator + 1));
+        }
+        return new TableDefinition(Collections.unmodifiableMap(columns), sql, notes);
+    }
+
+    /** All joins and inventory calculations are server-owned, never generated by the model. */
+    private static Map<String, TableDefinition> definitions() {
+        Map<String, TableDefinition> tables = new LinkedHashMap<>();
+        String productColumns = "producto_id, nombre, tipo_producto, tipo_unidades, inventareable, stock_minimo, fecha_creacion";
+        String[] productFields = {"producto_id:texto", "nombre:texto", "tipo_producto:M/S/T", "tipo_unidades:texto",
+                "inventareable:booleano", "stock_minimo:número", "fecha_creacion:fecha y hora"};
+        tables.put("asistente_productos", table("SELECT " + productColumns
+                + " FROM public.productos WHERE tipo_producto IN ('M','S','T')",
+                "Catálogo de materiales, semiterminados y terminados. stock_minimo es un umbral, no existencia.", productFields));
+        List<String> materialFields = new ArrayList<>(List.of(productFields));
+        materialFields.addAll(List.of("tipo_material:1 materia prima / 2 empaque", "punto_reorden:número", "consumo_directo:booleano"));
+        tables.put("asistente_materiales", table("SELECT " + productColumns
+                + ", tipo_material, punto_reorden, consumo_directo FROM public.productos WHERE tipo_producto = 'M'",
+                "Solo materiales. punto_reorden=-1 desactiva su alerta; no es el saldo actual.", materialFields.toArray(String[]::new)));
+        tables.put("asistente_stock", table("""
+                SELECT p.producto_id, p.nombre, p.tipo_producto, p.tipo_unidades, p.stock_minimo,
+                       p.tipo_material, p.punto_reorden,
+                       COALESCE(s.saldo_fisico, 0) AS saldo_fisico,
+                       COALESCE(s.saldo_general, 0) AS saldo_general,
+                       COALESCE(s.saldo_averias, 0) AS saldo_averias,
+                       COALESCE(s.saldo_calidad, 0) AS saldo_calidad,
+                       COALESCE(s.saldo_devoluciones, 0) AS saldo_devoluciones
+                FROM public.productos p
+                LEFT JOIN (
+                    SELECT producto_id, SUM(cantidad) AS saldo_fisico,
+                           SUM(cantidad) FILTER (WHERE almacen = 0) AS saldo_general,
+                           SUM(cantidad) FILTER (WHERE almacen = 1) AS saldo_averias,
+                           SUM(cantidad) FILTER (WHERE almacen = 2) AS saldo_calidad,
+                           SUM(cantidad) FILTER (WHERE almacen = 3) AS saldo_devoluciones
+                    FROM public.movimientos WHERE afecta_inventario = true GROUP BY producto_id
+                ) s ON s.producto_id = p.producto_id
+                WHERE p.inventareable = true AND p.tipo_producto IN ('M','S','T')
+                """, "Una fila por producto inventariable, también sin movimientos (saldo cero). Saldos firmados; no filtrar estado contable. "
+                        + "GENERAL no garantiza que un lote sea consumible: verificar calidad y vencimiento en stock_lotes.",
+                "producto_id:texto", "nombre:texto", "tipo_producto:M/S/T", "tipo_unidades:texto", "stock_minimo:número",
+                "tipo_material:1 materia prima / 2 empaque; nulo para otros productos", "punto_reorden:número",
+                "saldo_fisico:número; todos los almacenes", "saldo_general:número", "saldo_averias:número",
+                "saldo_calidad:número", "saldo_devoluciones:número"));
+        tables.put("asistente_stock_lotes", table("""
+                SELECT p.producto_id, p.nombre, p.tipo_producto, p.tipo_unidades,
+                       %s AS almacen, m.lote_id, l.batch_number AS lote_numero,
+                       l.estado_calidad, l.expiration_date AS fecha_vencimiento,
+                       SUM(m.cantidad) AS saldo, MAX(m.fecha_movimiento) AS ultimo_movimiento
+                FROM public.movimientos m
+                JOIN public.productos p ON p.producto_id = m.producto_id
+                LEFT JOIN public.lote l ON l.id = m.lote_id
+                WHERE m.afecta_inventario = true AND p.inventareable = true AND p.tipo_producto IN ('M','S','T')
+                GROUP BY p.producto_id, p.nombre, p.tipo_producto, p.tipo_unidades,
+                         m.almacen, m.lote_id, l.batch_number, l.estado_calidad, l.expiration_date
+                """.formatted(ordinal("m.almacen", Movimiento.Almacen.values())),
+                "Una fila por producto/lote/almacén con movimientos, incluidos saldos cero/negativos y lotes históricos nulos. "
+                        + "saldo físico; no equivale a disponible para consumo. Calidad CUARENTENA/RECHAZADO/BLOQUEADO o vencido puede impedir dispensar.",
+                "producto_id:texto", "nombre:texto", "tipo_producto:M/S/T", "tipo_unidades:texto",
+                "almacen:GENERAL/AVERIAS/CALIDAD/DEVOLUCIONES", "lote_id:número o nulo", "lote_numero:texto o nulo",
+                "estado_calidad:texto o nulo", "fecha_vencimiento:fecha o nulo", "saldo:número firmado", "ultimo_movimiento:fecha y hora"));
+        tables.put("asistente_movimientos", table("""
+                SELECT m.movimiento_id, m.fecha_movimiento, p.producto_id, p.nombre, p.tipo_producto,
+                       p.tipo_unidades, m.cantidad, m.afecta_inventario, %s AS tipo_movimiento,
+                       %s AS almacen, m.lote_id, l.batch_number AS lote_numero, m.transaccion_id,
+                       %s AS tipo_entidad_causante, t.id_entidad_causante,
+                       m.area_operativa_id, a.nombre AS area_nombre
+                FROM public.movimientos m
+                JOIN public.productos p ON p.producto_id = m.producto_id
+                LEFT JOIN public.transaccion_almacen t ON t.transaccion_id = m.transaccion_id
+                LEFT JOIN public.lote l ON l.id = m.lote_id
+                LEFT JOIN public.area_operativa a ON a.area_id = m.area_operativa_id
+                """.formatted(ordinal("m.tipo_movimiento", Movimiento.TipoMovimiento.values()),
+                        ordinal("m.almacen", Movimiento.Almacen.values()),
+                        ordinal("t.tipo_entidad_causante", TransaccionAlmacen.TipoEntidadCausante.values())),
+                "Una fila por movimiento; cantidad ya tiene signo. Incluye consumo directo con afecta_inventario=false, que no cambia stock. "
+                        + "OP destino de dispensación: tipo_entidad_causante=OD/OD_RA/RA y id_entidad_causante; OF destino=OD_OF. "
+                        + "El lote de origen no identifica la OP consumidora. Una transferencia puede tener entrada y salida.",
+                "movimiento_id:número", "fecha_movimiento:fecha y hora", "producto_id:texto", "nombre:texto",
+                "tipo_producto:M/S/T", "tipo_unidades:texto", "cantidad:número firmado", "afecta_inventario:booleano",
+                "tipo_movimiento:" + enumNames(Movimiento.TipoMovimiento.values()), "almacen:" + enumNames(Movimiento.Almacen.values()),
+                "lote_id:número o nulo", "lote_numero:texto o nulo", "transaccion_id:número",
+                "tipo_entidad_causante:" + enumNames(TransaccionAlmacen.TipoEntidadCausante.values()),
+                "id_entidad_causante:número", "area_operativa_id:número o nulo", "area_nombre:texto o nulo"));
+        tables.put("asistente_transacciones", table("""
+                SELECT t.transaccion_id, t.fecha_transaccion, %s AS tipo_entidad_causante,
+                       t.id_entidad_causante, t.causa_ajuste,
+                       COALESCE(m.numero_movimientos, 0) AS numero_movimientos
+                FROM public.transaccion_almacen t
+                LEFT JOIN (SELECT transaccion_id, COUNT(*) AS numero_movimientos
+                           FROM public.movimientos GROUP BY transaccion_id) m
+                       ON m.transaccion_id = t.transaccion_id
+                """.formatted(ordinal("t.tipo_entidad_causante", TransaccionAlmacen.TipoEntidadCausante.values())),
+                "Una fila por transacción de almacén. No sumar cantidades de distintos productos/unidades ni confundir cabecera con movimientos.",
+                "transaccion_id:número", "fecha_transaccion:fecha y hora",
+                "tipo_entidad_causante:" + enumNames(TransaccionAlmacen.TipoEntidadCausante.values()),
+                "id_entidad_causante:número", "causa_ajuste:texto o nulo", "numero_movimientos:número"));
+        tables.put("asistente_ordenes_produccion", table("""
+                SELECT o.orden_id, o.lote_asignado, p.producto_id, p.nombre, p.tipo_unidades,
+                       o.cantidad_producir AS cantidad_planificada, o.estado_orden AS estado_codigo,
+                       CASE o.estado_orden WHEN -1 THEN 'CANCELADA' WHEN 0 THEN 'ABIERTA'
+                            WHEN 2 THEN 'TERMINADA' WHEN 3 THEN 'FABRICACION_COMPLETADA'
+                            ELSE CASE WHEN o.estado_orden >= 11 THEN 'CON_DISPENSACIONES'
+                                      ELSE 'ESTADO_NO_DESCRITO' END END AS estado,
+                       o.estado_dispensacion_materiales, o.fecha_creacion, o.fecha_lanzamiento,
+                       o.fecha_inicio, o.fecha_final, o.fecha_final_planificada
+                FROM public.ordenes_produccion o
+                LEFT JOIN public.productos p ON p.producto_id = o.producto_id
+                """, "Una fila por OP. cantidad_planificada no es fabricación real ni stock. estado_codigo>=11 indica dispensaciones. "
+                        + "FABRICACION_COMPLETADA espera ingreso; TERMINADA indica cierre. Lo reportado por fecha se consulta en reportes_produccion.",
+                "orden_id:número", "lote_asignado:texto", "producto_id:texto", "nombre:texto", "tipo_unidades:texto",
+                "cantidad_planificada:número", "estado_codigo:número", "estado:texto", "estado_dispensacion_materiales:texto",
+                "fecha_creacion:fecha y hora", "fecha_lanzamiento:fecha y hora", "fecha_inicio:fecha y hora",
+                "fecha_final:fecha y hora", "fecha_final_planificada:fecha y hora"));
+        tables.put("asistente_ordenes_fabricacion", table("""
+                SELECT o.orden_fabricacion_id, p.producto_id, p.nombre, o.unidad_medida AS tipo_unidades,
+                       o.cantidad_planificada, o.estado, o.estado_dispensacion_materiales,
+                       o.orden_produccion_origen_id, o.fecha_creacion, o.fecha_lanzamiento,
+                       o.fecha_inicio, o.fecha_final, o.fecha_final_planificada
+                FROM public.orden_fabricacion o
+                LEFT JOIN public.productos p ON p.producto_id = o.semiterminado_id
+                """, "Una fila por OF de semiterminado; no es OP. Unidad congelada en la orden. cantidad_planificada no es cantidad obtenida. "
+                        + "Estados BORRADOR/PLANIFICADA/LIBERADA/EN_EJECUCION/FABRICACION_COMPLETADA/CERRADA/CANCELADA. "
+                        + "Para ingresos reales OF consultar movimientos BACKFLUSH con tipo_entidad_causante=OF.",
+                "orden_fabricacion_id:número", "producto_id:texto", "nombre:texto", "tipo_unidades:texto",
+                "cantidad_planificada:número", "estado:texto", "estado_dispensacion_materiales:texto",
+                "orden_produccion_origen_id:número o nulo", "fecha_creacion:fecha y hora", "fecha_lanzamiento:fecha y hora",
+                "fecha_inicio:fecha y hora", "fecha_final:fecha y hora", "fecha_final_planificada:fecha y hora"));
+        tables.put("asistente_reportes_produccion", table("""
+                SELECT r.id AS reporte_id, r.fecha_produccion, r.reportado_en, r.orden_produccion_id AS orden_id,
+                       p.producto_id, p.nombre, p.tipo_unidades, r.lote_id, l.batch_number AS lote_numero,
+                       r.cantidad_reportada, r.cantidad_confirmada, r.estado,
+                       r.cierre_produccion_id AS cierre_id, c.cerrado_en, r.transaccion_almacen_id AS transaccion_id,
+                       s.area_operativa_id, a.nombre AS area_nombre
+                FROM public.reporte_produccion_lote r
+                JOIN public.ordenes_produccion o ON o.orden_id = r.orden_produccion_id
+                LEFT JOIN public.productos p ON p.producto_id = o.producto_id
+                LEFT JOIN public.lote l ON l.id = r.lote_id
+                LEFT JOIN public.cierre_produccion c ON c.id = r.cierre_produccion_id
+                JOIN public.seguimiento_orden_area s ON s.id = r.seguimiento_orden_area_id
+                LEFT JOIN public.area_operativa a ON a.area_id = s.area_operativa_id
+                """, "Una fila por reporte final de lote OP, no reporte por etapa ni OF. Para 'reportado hoy' filtrar fecha_produccion por hoy "
+                        + "y estado <> 'ANULADO'; mostrar cantidad_reportada y estado. PENDIENTE aún no ingresó por cierre. "
+                        + "Para ingresado por cierre: estado='CONFIRMADO' y cantidad_confirmada; cerrado_en puede ser otro día. "
+                        + "No sumar reportada y confirmada juntas ni confundirlas con planificación.",
+                "reporte_id:número", "fecha_produccion:fecha", "reportado_en:fecha y hora", "orden_id:número",
+                "producto_id:texto", "nombre:texto", "tipo_unidades:texto", "lote_id:número", "lote_numero:texto",
+                "cantidad_reportada:número", "cantidad_confirmada:número o nulo", "estado:PENDIENTE/CONFIRMADO/ANULADO",
+                "cierre_id:número o nulo", "cerrado_en:fecha y hora o nulo", "transaccion_id:número o nulo",
+                "area_operativa_id:número", "area_nombre:texto o nulo"));
+        return Collections.unmodifiableMap(tables);
+    }
+
+    private static String enumNames(Enum<?>[] values) {
+        return java.util.Arrays.stream(values).map(Enum::name).collect(Collectors.joining("/"));
+    }
+
+    private static String ordinal(String column, Enum<?>[] values) {
+        StringBuilder expression = new StringBuilder("CASE ").append(column);
+        for (Enum<?> value : values) expression.append(" WHEN ").append(value.ordinal())
+                .append(" THEN '").append(value.name()).append("'");
+        return expression.append(" ELSE NULL END").toString();
     }
 
     private enum Kind { WORD, NUMBER, STRING, SYMBOL, END }
@@ -109,11 +299,13 @@ public final class ReadOnlyAssistantSql {
         private final List<Object> parameters = new ArrayList<>();
         private final Set<String> columns = new LinkedHashSet<>();
         private final Set<String> aliases = new LinkedHashSet<>();
+        private final Set<String> allowedTables;
         private int position;
 
-        private Parser(String source) {
+        private Parser(String source, Set<String> allowedTables) {
             tokens = tokenize(source);
             this.source = source.trim();
+            this.allowedTables = Set.copyOf(allowedTables);
         }
 
         private CompiledQuery parse() {
@@ -124,7 +316,7 @@ public final class ReadOnlyAssistantSql {
                 String expression = expression(0, false);
                 if (take("as")) {
                     String alias = word();
-                    if (alias.length() > 32 || !aliases.add(alias) || COMMON.contains(alias) || MATERIAL.contains(alias)) throw rejected();
+                    if (alias.length() > 32 || !aliases.add(alias)) throw rejected();
                     expression += " AS " + quoted(alias);
                 }
                 selection.add(expression);
@@ -132,7 +324,9 @@ public final class ReadOnlyAssistantSql {
             } while (take(","));
             require("from");
             String table = word();
-            if (!Set.of("asistente_productos", "asistente_materiales").contains(table)) throw rejected();
+            TableDefinition definition = TABLES.get(table);
+            if (definition == null || !allowedTables.contains(table)) throw rejected();
+            if (aliases.stream().anyMatch(definition.columns::containsKey)) throw rejected();
             String where = take("where") ? " WHERE " + predicate(0) : "";
             String group = "";
             if (take("group")) { require("by"); group = " GROUP BY " + expressions(false); }
@@ -160,16 +354,12 @@ public final class ReadOnlyAssistantSql {
             take(";");
             if (peek().kind != Kind.END) throw rejected();
             for (String column : columns) {
-                if (!COMMON.contains(column) && !(table.equals("asistente_materiales") && MATERIAL.contains(column))) throw rejected();
+                if (!definition.columns.containsKey(column)) throw rejected();
             }
-            String allowed = "producto_id, nombre, tipo_producto, tipo_unidades, inventareable, stock_minimo, fecha_creacion";
-            if (table.equals("asistente_materiales")) allowed += ", tipo_material, punto_reorden, consumo_directo";
-            String fixedFilter = table.equals("asistente_materiales") ? "tipo_producto = 'M'" : "tipo_producto IN ('M','S','T')";
-            String sql = "WITH " + quoted(table) + " AS (SELECT " + allowed
-                    + " FROM public.productos WHERE " + fixedFilter + ") SELECT " + distinct
+            String sql = "WITH " + quoted(table) + " AS (" + definition.sql + ") SELECT " + distinct
                     + String.join(", ", selection) + " FROM " + quoted(table) + where + group + order
                     + " LIMIT " + (limit + 1);
-            return new CompiledQuery(sql, parameters, limit, source);
+            return new CompiledQuery(sql, parameters, limit, source, table);
         }
 
         private String expressions(boolean allowAlias) {

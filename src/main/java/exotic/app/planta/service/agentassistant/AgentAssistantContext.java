@@ -1,5 +1,6 @@
 package exotic.app.planta.service.agentassistant;
 
+import exotic.app.planta.config.AppTime;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Set;
 
 /** Versioned business knowledge; executable access remains owned by the application. */
 @Component
@@ -58,6 +60,7 @@ public final class AgentAssistantContext {
             """;
 
     private final String instructions;
+    private final String knowledge;
     private final String version;
 
     public AgentAssistantContext() {
@@ -67,16 +70,26 @@ public final class AgentAssistantContext {
     AgentAssistantContext(Resource domainResource, Resource modelResource) {
         String domain = load(domainResource, DOMAIN_MAX_BYTES, DOMAIN_RESOURCE);
         String model = load(modelResource, MODEL_MAX_BYTES, MODEL_RESOURCE);
-        instructions = BASE_INSTRUCTIONS
+        knowledge = BASE_INSTRUCTIONS
                 + "\nCONOCIMIENTO_DE_DOMINIO\n" + domain
-                + "\nMODELO_RELACIONAL_DE_NEGOCIO_SOLO_CONOCIMIENTO\n" + model
+                + "\nMODELO_RELACIONAL_DE_NEGOCIO_SOLO_CONOCIMIENTO\n" + model;
+        instructions = knowledge
                 + "\nCATALOGO_EJECUTABLE_ACTUAL\n" + ReadOnlyAssistantSql.catalog();
         version = digest(instructions);
     }
 
     public String instructions() { return instructions; }
 
-    /** Content fingerprint only. Neither the context nor request data is logged here. */
+    /** Current permissions and business dates come from the server, never from conversation history. */
+    public String instructions(Set<String> allowedTables) {
+        var today = AppTime.today();
+        return knowledge + "\nFECHA_DE_REFERENCIA_DEL_SERVIDOR\nZona: " + AppTime.zoneId()
+                + "; hoy=" + today + "; ayer=" + today.minusDays(1) + "; mañana=" + today.plusDays(1)
+                + ". Resuelve fechas relativas con esta referencia. No inventes fechas ni uses funciones SQL de fecha.\n"
+                + "CATALOGO_EJECUTABLE_ACTUAL\n" + ReadOnlyAssistantSql.catalog(allowedTables);
+    }
+
+    /** Static knowledge/catalog fingerprint; per-request dates and permissions are not logged. */
     public String version() { return version; }
 
     private static String load(Resource resource, int maxBytes, String path) {

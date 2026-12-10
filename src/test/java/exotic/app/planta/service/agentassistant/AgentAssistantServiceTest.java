@@ -28,6 +28,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -140,7 +141,7 @@ class AgentAssistantServiceTest {
         var history = List.of(new AssistantAiGateway.Turn("user", "¿Qué significa OP?"),
                 new AssistantAiGateway.Turn("assistant", "Necesito el contexto del módulo."));
         var response = service.chat(authentication, new AgentAssistantService.ChatRequest("  En producción de Exotic  ", history));
-        verify(gateway).generate(eq(context.instructions()), eq(List.of(
+        verify(gateway).generate(eq(context.instructions(ReadOnlyAssistantSql.tableNames())), eq(List.of(
                 history.get(0), history.get(1), new AssistantAiGateway.Turn("user", "En producción de Exotic"))));
         assertThat(response.proposal()).isNull();
         assertThat(history).hasSize(2);
@@ -154,7 +155,7 @@ class AgentAssistantServiceTest {
                 """);
         var response = service.chat(authentication, request("Lista las OP actuales"));
         assertThat(response.proposal()).isNull();
-        assertThat(response.message()).contains("no cumple los límites permitidos", "no se ejecutó");
+        assertThat(response.message()).contains("no cumple el catálogo", "No se ejecutó ninguna consulta");
         verifyNoInteractions(queries, backups);
     }
 
@@ -186,7 +187,7 @@ class AgentAssistantServiceTest {
                 """);
         var response = service.chat(authentication, request("Lista los productos"));
         assertThat(response.proposal()).isNull();
-        assertThat(response.message()).contains("escritura todavía no están soportadas");
+        assertThat(response.message()).contains("No se ejecutó ninguna consulta");
         verifyNoInteractions(queries, backups);
     }
 
@@ -197,6 +198,106 @@ class AgentAssistantServiceTest {
         assertThat(response.proposal().sql()).isEqualTo("SELECT producto_id, nombre FROM asistente_productos LIMIT 20");
         assertThat(response.proposal().id()).isNotBlank();
         verifyNoInteractions(queries, backups);
+    }
+
+    private User reader(Map<ModuloSistema, Set<String>> grants) {
+        var modules = grants.entrySet().stream().map(entry -> ModuloAcceso.builder()
+                .modulo(entry.getKey()).tabs(entry.getValue().stream()
+                        .map(tab -> TabAcceso.builder().tabId(tab).nivel(1).build())
+                        .collect(java.util.stream.Collectors.toSet())).build())
+                .collect(java.util.stream.Collectors.toSet());
+        return User.builder().id(1L).username("reader").estado(1).moduloAccesos(modules).build();
+    }
+
+    private User warehouseReader(boolean stock) {
+        return reader(stock ? Map.of(
+                ModuloSistema.PRODUCTOS, Set.of("CONSULTA_PRODUCTOS"),
+                ModuloSistema.STOCK, Set.of("CONSOLIDADO"),
+                ModuloSistema.OPERACIONES_CRITICAS_BD, Set.of("EXPORTACION_DATOS"))
+                : Map.of(ModuloSistema.PRODUCTOS, Set.of("CONSULTA_PRODUCTOS"),
+                ModuloSistema.OPERACIONES_CRITICAS_BD, Set.of("EXPORTACION_DATOS")));
+    }
+
+    @Test void stockPermissionWorksWithoutAProductsGrantAndThePromptIsFiltered() {
+        authorized();
+        when(access.requireRead(authentication)).thenReturn(reader(Map.of(ModuloSistema.STOCK, Set.of("CONSOLIDADO"))));
+        when(gateway.generate(anyString(), anyList())).thenReturn("""
+                {"kind":"query","message":"Consulta de saldo físico.","sql":"SELECT nombre, saldo_general FROM asistente_stock"}
+                """);
+        assertThat(service.chat(authentication, request("Consulta stock")).proposal()).isNotNull();
+        var prompt = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(gateway).generate(prompt.capture(), anyList());
+        String catalog = prompt.getValue().substring(prompt.getValue().lastIndexOf("CATALOGO_EJECUTABLE_ACTUAL"));
+        assertThat(catalog).contains("asistente_stock:", "asistente_stock_lotes:")
+                .doesNotContain("asistente_productos:", "asistente_movimientos:", "asistente_ordenes_produccion:");
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void productsPermissionDoesNotGrantStockOrProductionEvenIfTheModelProposesThem() {
+        authorized();
+        when(access.requireRead(authentication)).thenReturn(reader(Map.of(ModuloSistema.PRODUCTOS, Set.of("CONSULTA_PRODUCTOS"))));
+        for (String table : List.of("asistente_stock", "asistente_movimientos", "asistente_transacciones",
+                "asistente_ordenes_produccion", "asistente_ordenes_fabricacion", "asistente_reportes_produccion")) {
+            when(gateway.generate(anyString(), anyList())).thenReturn(
+                    "{\"kind\":\"query\",\"message\":\"Consulta\",\"sql\":\"SELECT COUNT(*) AS total FROM " + table + "\"}");
+            assertThat(service.chat(authentication, request("Consulta datos")).proposal()).isNull();
+        }
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void eachProductionOrWarehouseGrantOnlyAddsItsOwnBusinessView() {
+        authorized();
+        record Grant(ModuloSistema module, String tab, String table) { }
+        for (Grant grant : List.of(new Grant(ModuloSistema.STOCK, "KARDEX", "asistente_movimientos"),
+                new Grant(ModuloSistema.STOCK, "HISTORIAL_TRANSACCIONES_ALMACEN", "asistente_transacciones"),
+                new Grant(ModuloSistema.PRODUCCION, "HISTORIAL", "asistente_ordenes_produccion"),
+                new Grant(ModuloSistema.PRODUCCION, "PROGRAMACION_MPS_OF", "asistente_ordenes_fabricacion"),
+                new Grant(ModuloSistema.TRANSACCIONES_ALMACEN, "INGRESO_PRODUCTO_TERMINADO", "asistente_reportes_produccion"))) {
+            when(access.requireRead(authentication)).thenReturn(reader(Map.of(grant.module(), Set.of(grant.tab()))));
+            when(gateway.generate(anyString(), anyList())).thenReturn(
+                    "{\"kind\":\"query\",\"message\":\"Consulta\",\"sql\":\"SELECT COUNT(*) AS total FROM " + grant.table() + "\"}");
+            assertThat(service.chat(authentication, request("Consulta datos")).proposal()).isNotNull();
+        }
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void losingTheViewPermissionAfterProposalPreventsBackupAndExecution() {
+        authorized();
+        when(access.requireRead(authentication)).thenReturn(warehouseReader(true));
+        when(gateway.generate(anyString(), anyList())).thenReturn("""
+                {"kind":"query","message":"Saldos.","sql":"SELECT nombre, saldo_general FROM asistente_stock"}
+                """);
+        var proposal = service.chat(authentication, request("Consulta stock")).proposal();
+        when(access.requireRead(authentication)).thenReturn(warehouseReader(false));
+        assertThatThrownBy(() -> service.execute(authentication, proposal.id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void completedRowsCannotBeRetrievedAfterTheirBusinessPermissionIsRevoked() throws Exception {
+        authorized();
+        User reader = warehouseReader(true);
+        when(access.requireRead(authentication)).thenReturn(reader);
+        when(gateway.generate(anyString(), anyList())).thenReturn("""
+                {"kind":"query","message":"Saldos.","sql":"SELECT nombre, saldo_general FROM asistente_stock"}
+                """);
+        when(backups.createJob(reader)).thenReturn(backup("LISTO"));
+        when(backups.getDownloadPayload(reader, "backup-1")).thenReturn(new BackupTotalExportService.DownloadPayload(
+                new InputStreamResource(new ByteArrayInputStream(new byte[]{1})), "backup.dump", 1));
+        when(queries.execute(any())).thenReturn(new AgentAssistantQueryRepository.QueryResult(
+                List.of("nombre", "saldo_general"), List.of(List.of("Material", 5)), false));
+        var proposal = service.chat(authentication, request("Consulta stock")).proposal();
+        service.execute(authentication, proposal.id());
+        assertThat(awaitTerminal(proposal.id()).result().rows()).hasSize(1);
+        when(access.requireRead(authentication)).thenReturn(warehouseReader(false));
+        assertThatThrownBy(() -> service.operation(authentication, proposal.id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> service.execute(authentication, proposal.id()))
+                .isInstanceOf(ResponseStatusException.class);
+        verify(backups, times(1)).createJob(reader);
+        verify(queries, times(1)).execute(any());
     }
 
     @Test void permissionRevokedWhileTheModelRunsPreventsAProposal() {

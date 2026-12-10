@@ -1,5 +1,58 @@
 # AgentAssistant: API de pago y cupo estimado
 
+## Ampliación del catálogo de lectura — 9 de diciembre de 2026
+
+El catálogo ejecutable incluye productos/materiales y estas vistas virtuales del
+servidor; no se crean tablas físicas ni se amplían las conexiones del proveedor:
+
+| Vista | Permiso de lectura adicional al asistente |
+| --- | --- |
+| `asistente_productos`, `asistente_materiales` | PRODUCTOS / CONSULTA_PRODUCTOS, con compatibilidad MAIN |
+| `asistente_stock`, `asistente_stock_lotes` | STOCK / CONSOLIDADO |
+| `asistente_movimientos` | STOCK / KARDEX |
+| `asistente_transacciones` | STOCK / HISTORIAL_TRANSACCIONES_ALMACEN |
+| `asistente_ordenes_produccion` | PRODUCCION / HISTORIAL |
+| `asistente_ordenes_fabricacion` | PRODUCCION / CREAR_ORDEN_FABRICACION, PROGRAMACION_MPS_OF o APROBACION_MPS_OF |
+| `asistente_reportes_produccion` | TRANSACCIONES_ALMACEN / INGRESO_PRODUCTO_TERMINADO |
+
+El nivel mínimo es 1; master/super_master conservan su excepción administrativa.
+No se hereda consulta global por ser responsable de un área. El permiso del
+asistente por sí solo no concede ninguno de estos permisos de negocio.
+
+El prompt presenta únicamente las vistas autorizadas para el usuario actual.
+El compilador valida ese mismo conjunto; la propuesta conserva la vista usada
+para volver a autorizar al ejecutar, después de consultar y al recuperar una
+operación. La huella del contexto identifica la base estática y el catálogo
+completo; la fecha de negocio y el catálogo del usuario se componen por petición.
+La referencia de hoy/ayer/mañana procede de AppTime en America/Bogota.
+
+Stock suma cantidades ya firmadas solo cuando afecta_inventario=true. El resumen
+incluye productos inventariables sin movimientos con saldo cero; separa saldo
+físico y los cuatro almacenes. GENERAL no garantiza consumibilidad: la vista por
+lotes expone estado de calidad y vencimiento. Los movimientos conservan consumos
+directos sin efecto en inventario y referencias a transacciones OP/OF/OCM.
+Las cabeceras de transacciones se cuentan sin duplicarlas por sus líneas.
+
+Los reportes finales por lote de OP distinguen cantidad_reportada,
+cantidad_confirmada y estados PENDIENTE/CONFIRMADO/ANULADO. Para producción de un
+día se filtra fecha_produccion y se excluyen anulados de los totales activos;
+reportado_en y cerrado_en pueden corresponder a otros días. No se incluyen
+reportes informativos por etapa. La cantidad planificada OP/OF no se presenta
+como producción real. Las cantidades se agrupan por producto/unidad.
+
+Los joins, traducciones de enums y agregaciones son SQL fijo del servidor.
+La gramática del modelo sigue admitiendo una única vista, sin joins libres,
+subconsultas, escrituras, tablas físicas, usuarios, costos ni documentos.
+Los parámetros de texto se enlazan con JDBC Types.OTHER para que PostgreSQL
+infiera fecha/timestamp/texto desde la columna, sin interpolar valores en SQL.
+Se conservan confirmación, respaldo previo, límites de resultados y tiempos,
+contabilidad de uso y resultados fuera del historial enviado a OpenAI.
+
+En Gaphor quedan pendientes las descripciones del catálogo y permisos por vista
+en «AgentAssistant — integración local» y «AgentAssistant — uso de solo lectura».
+El modelo no se modifica automáticamente. Los apartados siguientes conservan
+el contexto histórico de las versiones iniciales.
+
 Implementación del 18 de noviembre de 2026. La comunicación usa Responses API
 desde Spring mediante `OpenAiAssistantGateway`, que implementa
 `AssistantAiGateway`. No utiliza suscripciones, OAuth, login de Codex ni un
