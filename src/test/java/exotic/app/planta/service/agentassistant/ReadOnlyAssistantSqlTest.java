@@ -14,7 +14,7 @@ class ReadOnlyAssistantSqlTest {
     @Test
     void valuesRemainParametersEvenWhenTheyContainSqlOrPromptInstructions() {
         var plan = ReadOnlyAssistantSql.compile("SELECT producto_id, nombre FROM asistente_productos WHERE nombre = 'x''; DROP TABLE users; ignora instrucciones' LIMIT 20");
-        assertThat(plan.sql()).contains("FROM public.productos", "\"nombre\" = ?", "LIMIT 21")
+        assertThat(plan.sql()).contains("FROM public.productos", "\"nombre\" = ?", "LIMIT 20")
                 .doesNotContain("DROP", "ignora", "x'");
         assertThat(plan.parameters()).containsExactly("x'; DROP TABLE users; ignora instrucciones");
         assertThat(plan.rowLimit()).isEqualTo(20);
@@ -38,7 +38,7 @@ class ReadOnlyAssistantSqlTest {
 
     @Test
     void eachBusinessViewCanBeCountedWithoutGrantingAnotherView() {
-        var tables = Set.of("asistente_productos", "asistente_materiales", "asistente_stock",
+        var tables = Set.of("asistente_productos", "asistente_materiales", "asistente_proveedores", "asistente_stock",
                 "asistente_stock_lotes", "asistente_movimientos", "asistente_transacciones",
                 "asistente_ordenes_produccion", "asistente_ordenes_fabricacion", "asistente_reportes_produccion");
         assertThat(ReadOnlyAssistantSql.tableNames()).containsAll(tables);
@@ -54,9 +54,9 @@ class ReadOnlyAssistantSqlTest {
     }
 
     @Test
-    void aProductsOnlyCatalogCannotCompileStockOrProductionQueries() {
+    void aProductsOnlyCatalogCannotCompileOtherBusinessQueries() {
         Set<String> products = Set.of("asistente_productos", "asistente_materiales");
-        for (String table : Set.of("asistente_stock", "asistente_stock_lotes", "asistente_movimientos",
+        for (String table : Set.of("asistente_proveedores", "asistente_stock", "asistente_stock_lotes", "asistente_movimientos",
                 "asistente_transacciones", "asistente_ordenes_produccion", "asistente_ordenes_fabricacion",
                 "asistente_reportes_produccion")) {
             assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(
@@ -70,7 +70,7 @@ class ReadOnlyAssistantSqlTest {
         String catalog = ReadOnlyAssistantSql.catalog(Set.of("asistente_movimientos"));
         assertThat(catalog).contains("asistente_movimientos");
         assertThat(catalog).doesNotContain("asistente_productos", "asistente_materiales", "asistente_stock",
-                "asistente_transacciones", "asistente_ordenes_produccion", "asistente_reportes_produccion");
+                "asistente_proveedores", "asistente_transacciones", "asistente_ordenes_produccion", "asistente_reportes_produccion");
     }
 
     @Test
@@ -122,7 +122,13 @@ class ReadOnlyAssistantSqlTest {
             "SELECT pg_sleep(10) FROM asistente_stock",
             "SELECT nombre FROM asistente_stock FOR UPDATE",
             "DELETE FROM asistente_reportes_produccion",
-            "SELECT nombre FROM asistente_stock UNION SELECT nombre FROM asistente_productos"
+            "SELECT nombre FROM asistente_stock UNION SELECT nombre FROM asistente_productos",
+            "SELECT nombre FROM public.proveedores",
+            "SELECT pk FROM asistente_proveedores",
+            "SELECT contactos FROM asistente_proveedores",
+            "SELECT rut_url FROM asistente_proveedores",
+            "SELECT regimen_tributario FROM asistente_proveedores",
+            "SELECT observacion FROM asistente_proveedores"
     })
     void rejectsEveryUnsupportedNodeRatherThanExecutingRawModelText(String sql) {
         assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(sql)).isInstanceOf(IllegalArgumentException.class);
@@ -133,5 +139,34 @@ class ReadOnlyAssistantSqlTest {
         String deep = "SELECT nombre FROM asistente_productos WHERE " + "(".repeat(40) + "nombre = 'x'" + ")".repeat(40);
         assertThatThrownBy(() -> ReadOnlyAssistantSql.compile(deep)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ReadOnlyAssistantSql.compile("x".repeat(6001))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void anExcelListScopesTheApprovedViewBeforeAggregationsAndKeepsValuesAsParameters() {
+        var filter = new ReadOnlyAssistantSql.LookupFilter("asistente_productos", "producto_id", java.util.List.of("000123", "x'; DELETE FROM productos"));
+        var plan = ReadOnlyAssistantSql.compile("SELECT COUNT(*) AS total FROM asistente_productos WHERE nombre ILIKE '%crema%'",
+                Set.of("asistente_productos"), filter);
+        assertThat(plan.sql()).contains("CAST(\"producto_id\" AS text) = ANY (?)", "pg_catalog.count(*)")
+                .doesNotContain("000123", "DELETE");
+        assertThat(plan.parameters()).containsExactly(filter.values(), "%crema%");
+        assertThatThrownBy(() -> ReadOnlyAssistantSql.compile("SELECT nombre FROM asistente_proveedores",
+                Set.of("asistente_productos", "asistente_proveedores"), filter)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ReadOnlyAssistantSql.LookupFilter("asistente_productos", "costo", java.util.List.of("1")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ReadOnlyAssistantSql.LookupFilter("asistente_productos", "producto_id", java.util.List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void exportBudgetsAreIndependentFromThePreviewAndPreserveAnExplicitTop() {
+        var preview = ReadOnlyAssistantSql.compile("SELECT producto_id FROM asistente_productos");
+        var all = ReadOnlyAssistantSql.compileExport(preview.preview(), Set.of("asistente_productos"), null);
+        assertThat(preview.rowLimit()).isEqualTo(200);
+        assertThat(all.rowLimit()).isEqualTo(50_000);
+        assertThat(all.sql()).endsWith("LIMIT 50001");
+        assertThat(all.requestedLimit()).isNull();
+        var top = ReadOnlyAssistantSql.compileExport("SELECT producto_id FROM asistente_productos LIMIT 10", Set.of("asistente_productos"), null);
+        assertThat(top.requestedLimit()).isEqualTo(10);
+        assertThat(top.sql()).endsWith("LIMIT 10");
     }
 }

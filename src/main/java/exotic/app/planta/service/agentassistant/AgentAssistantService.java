@@ -11,6 +11,9 @@ import exotic.app.planta.repo.agentassistant.AgentAssistantQueryRepository.Query
 import exotic.app.planta.service.commons.BackupTotalExportService;
 import exotic.app.planta.service.commons.DatabaseImportMaintenanceService;
 import exotic.app.planta.service.users.AgentAssistantAccessService;
+import exotic.app.planta.security.JwtTokenProvider;
+import exotic.app.planta.service.agentassistant.excel.AssistantExcelService;
+import exotic.app.planta.service.agentassistant.excel.AssistantExcelTypes.*;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -49,6 +52,8 @@ public class AgentAssistantService {
     private final ObjectMapper mapper;
     private final AgentAssistantContext context;
     private final DatabaseImportMaintenanceService maintenance;
+    private final AssistantExcelService excel;
+    private final JwtTokenProvider tokens;
     private final Map<String, Proposal> proposals = new ConcurrentHashMap<>();
     private final Map<String, RunningOperation> operations = new ConcurrentHashMap<>();
     private volatile long connectionEpoch;
@@ -63,6 +68,12 @@ public class AgentAssistantService {
                 thread.setDaemon(true);
                 return thread;
             });
+    private final java.util.concurrent.ScheduledExecutorService expiration = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread thread = new Thread(task, "agent-assistant-expiration"); thread.setDaemon(true); return thread;
+    });
+
+    @jakarta.annotation.PostConstruct
+    void startExpiration() { expiration.scheduleWithFixedDelay(this::cleanup, 1, 1, TimeUnit.MINUTES); }
 
     public AssistantStatus status(Authentication authentication) {
         access.requireRead(authentication);
@@ -88,6 +99,8 @@ public class AgentAssistantService {
         connectionId = UUID.randomUUID().toString();
         proposals.clear();
         operations.values().forEach(RunningOperation::cancel);
+        operations.values().removeIf(operation -> operation.proposal.attachmentId != null);
+        excel.clear();
     }
 
     private synchronized void synchronizeConnection() {
@@ -120,8 +133,24 @@ public class AgentAssistantService {
             User catalogActor = requireCatalog(authentication); // Access can change while this user waits in the queue.
             requireEnabled();
             long epoch = connectionEpoch();
+            Owner excelOwner = owner(actor, authentication);
+            SelectedList selected = null;
+            ReadOnlyAssistantSql.LookupFilter lookup = null;
+            Set<String> catalog = allowedTables(catalogActor);
+            if (request.excel() != null) {
+                if (request.excel().table() == null || request.excel().field() == null
+                        || !ReadOnlyAssistantSql.lookupFields(request.excel().table()).contains(request.excel().field()))
+                    throw error(HttpStatus.UNPROCESSABLE_ENTITY, "Selecciona un catálogo y campo de búsqueda válidos.");
+                ensureExcelAccess(authentication, excelOwner, request.excel().table(), request.excel().attachmentId());
+                selected = excel.select(excelOwner, request.excel());
+                lookup = new ReadOnlyAssistantSql.LookupFilter(request.excel().table(), request.excel().field(), selected.values());
+                catalog = Set.of(request.excel().table());
+            }
             turns.add(new AssistantAiGateway.Turn("user", message));
-            String response = generate(turns, allowedTables(catalogActor));
+            String response = generate(turns, catalog, lookup == null ? "" : "\nLISTA_EXCEL_APLICADA_POR_EL_SERVIDOR\n"
+                    + "Consulta solo " + lookup.table() + "; el servidor filtra " + lookup.field()
+                    + " por una lista de " + lookup.values().size() + " criterios, mediante coincidencia exacta. "
+                    + "No inventes ni incluyas valores de la lista en SQL. El filtro ya se aplica antes de agrupar o contar.\n");
             User currentActor = requireCatalog(authentication); // Permission changes while waiting for OpenAI take effect here.
             if (epoch != connectionEpoch()) throw error(HttpStatus.CONFLICT, "El servicio cambió durante la respuesta. Solicita una nueva propuesta.");
             JsonNode answer;
@@ -138,7 +167,7 @@ public class AgentAssistantService {
             if (kind.equals("answer")) return new ChatResponse(explanation, null);
             if (!kind.equals("query")) throw error(HttpStatus.BAD_GATEWAY, "La IA devolvió una operación no admitida.");
             ReadOnlyAssistantSql.CompiledQuery plan;
-            try { plan = ReadOnlyAssistantSql.compile(answer.path("sql").asText(), allowedTables(currentActor)); }
+            try { plan = ReadOnlyAssistantSql.compile(answer.path("sql").asText(), allowedTables(currentActor), lookup); }
             catch (IllegalArgumentException ex) {
                 return new ChatResponse("La propuesta de la IA no cumple el catálogo y los permisos de lectura vigentes. No se ejecutó ninguna consulta. Puedes reformular la pregunta.", null);
             }
@@ -149,8 +178,13 @@ public class AgentAssistantService {
             synchronized (this) {
                 if (epoch != connectionEpoch())
                     throw error(HttpStatus.CONFLICT, "La conexión cambió durante la respuesta. Solicita una nueva propuesta.");
-                proposals.put(id, new Proposal(actor.getId(), plan, expires, epoch));
+                if (request.excel() != null) ensureExcelAccess(authentication, excelOwner, plan.table(), request.excel().attachmentId());
+                proposals.put(id, new Proposal(actor.getId(), plan, expires, epoch, excelOwner,
+                        request.excel() == null ? null : request.excel().attachmentId(),
+                        request.excel() == null ? null : excel.attachmentExpiration(excelOwner, request.excel().attachmentId())));
             }
+            if (selected != null) explanation += " Lista: " + selected.values().size() + " criterios distintos; "
+                    + selected.emptyRows() + " vacíos y " + selected.duplicateRows() + " duplicados omitidos.";
             return new ChatResponse(explanation, new ProposalView(id, plan.preview(), expires));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -180,7 +214,8 @@ public class AgentAssistantService {
         if (operations.size() >= 128 || operations.values().stream().anyMatch(op -> op.owner.equals(actor.getId()) && op.pending()))
             throw error(HttpStatus.TOO_MANY_REQUESTS, "Ya existe una consulta en curso o se alcanzó el límite temporal de operaciones.");
         requireTable(authentication, proposal.plan.table());
-        RunningOperation operation = new RunningOperation(proposalId, actor.getId(), proposal.plan.preview(), proposal.plan.table());
+        if (proposal.attachmentId != null) ensureExcelAccess(authentication, proposal.excelOwner, proposal.plan.table(), proposal.attachmentId);
+        RunningOperation operation = new RunningOperation(proposalId, actor.getId(), proposal);
         operations.put(proposalId, operation);
         try { workers.execute(() -> run(authentication, proposal, operation)); }
         catch (java.util.concurrent.RejectedExecutionException ex) {
@@ -199,6 +234,8 @@ public class AgentAssistantService {
         RunningOperation operation = operations.get(operationId);
         if (operation == null || !operation.owner.equals(owner)) throw error(HttpStatus.NOT_FOUND, "No se encontró la operación.");
         requireTable(authentication, operation.table);
+        if (operation.proposal.attachmentId != null)
+            ensureExcelAccess(authentication, operation.proposal.excelOwner, operation.table, operation.proposal.attachmentId);
         return operation.view();
     }
 
@@ -234,6 +271,7 @@ public class AgentAssistantService {
                 }
             }
             User current = requireTable(authentication, proposal.plan.table());
+            if (proposal.attachmentId != null) ensureExcelAccess(authentication, proposal.excelOwner, proposal.plan.table(), proposal.attachmentId);
             requireBackupPermission(current);
             requireEnabled();
             if (!Instant.now().isBefore(proposal.expires)) {
@@ -243,6 +281,7 @@ public class AgentAssistantService {
             if (!operation.pending() || proposal.epoch != connectionEpoch()) return;
             QueryResult result = queries.execute(proposal.plan);
             requireTable(authentication, proposal.plan.table()); // Revoked table access also prevents returning collected rows.
+            if (proposal.attachmentId != null) ensureExcelAccess(authentication, proposal.excelOwner, proposal.plan.table(), proposal.attachmentId);
             if (operation.pending() && proposal.epoch == connectionEpoch()) operation.complete(result);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -255,13 +294,13 @@ public class AgentAssistantService {
     private User requireCatalog(Authentication authentication) {
         User user = access.requireRead(authentication);
         if (allowedTables(user).isEmpty()) throw error(HttpStatus.FORBIDDEN,
-                "Necesitas un permiso de consulta de Productos, Stock, Producción o reportes de almacén para el catálogo del asistente.");
+                "Necesitas un permiso de consulta de Productos, Proveedores, Stock, Producción o reportes de almacén para el catálogo del asistente.");
         return user;
     }
 
     private User requireTable(Authentication authentication, String table) {
         User user = requireCatalog(authentication);
-        if (!allowedTables(user).contains(table)) throw error(HttpStatus.FORBIDDEN,
+        if (table == null || !allowedTables(user).contains(table)) throw error(HttpStatus.FORBIDDEN,
                 "No tienes permiso vigente para consultar esta información desde el asistente.");
         return user;
     }
@@ -273,6 +312,9 @@ public class AgentAssistantService {
         int products = UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "CONSULTA_PRODUCTOS")
                 .orElseGet(() -> UserAccessEvaluator.tabNivel(user, ModuloSistema.PRODUCTOS, "MAIN").orElse(0));
         if (products >= 1) tables.addAll(Set.of("asistente_productos", "asistente_materiales"));
+        // Proveedores uses the maximum module level, including its legacy MAIN grant.
+        if (UserAccessEvaluator.maxNivelForModulo(user, ModuloSistema.PROVEEDORES).orElse(0) >= 1)
+            tables.add("asistente_proveedores");
         if (canRead(user, ModuloSistema.STOCK, "CONSOLIDADO"))
             tables.addAll(Set.of("asistente_stock", "asistente_stock_lotes"));
         if (canRead(user, ModuloSistema.STOCK, "KARDEX")) tables.add("asistente_movimientos");
@@ -290,6 +332,148 @@ public class AgentAssistantService {
         return false;
     }
 
+    /** Excel host bridge: only this layer knows Exotic security, catalog and JDBC. */
+    public Capabilities excelCapabilities(Authentication authentication) {
+        User actor = requireCatalog(authentication);
+        requireEnabled();
+        excelOwner(authentication);
+        List<Capability> capabilities = allowedTables(actor).stream().sorted().map(table -> new Capability(table,
+                table.replace("asistente_", "").replace('_', ' '), ReadOnlyAssistantSql.lookupFields(table)))
+                .filter(capability -> !capability.fields().isEmpty()).toList();
+        return new Capabilities(capabilities, 2L * 1024 * 1024, 5000, 50_000);
+    }
+
+    public AttachmentView uploadExcel(Authentication authentication, String name, long size, InputStream input) {
+        Owner owner = excelOwner(authentication);
+        AttachmentView attachment = excel.upload(owner, name, size, input);
+        try { ensureExcelAccess(authentication, owner, null, attachment.id()); }
+        catch (RuntimeException ex) { excel.removeAttachment(owner, attachment.id()); throw ex; }
+        return attachment;
+    }
+
+    public void removeExcel(Authentication authentication, String id) {
+        Owner owner = excelOwner(authentication);
+        excel.removeAttachment(owner, id);
+        proposals.values().removeIf(p -> owner.equals(p.excelOwner) && id.equals(p.attachmentId));
+        operations.values().removeIf(op -> {
+            if (!owner.equals(op.proposal.excelOwner) || !id.equals(op.proposal.attachmentId)) return false;
+            op.cancel(); return true;
+        });
+    }
+
+    public ExportView startExcelExport(Authentication authentication, String operationId) {
+        Owner owner = excelOwner(authentication);
+        cleanup();
+        RunningOperation operation = operations.get(operationId);
+        if (operation == null || !operation.proposal.excelOwner.equals(owner))
+            throw error(HttpStatus.NOT_FOUND, "No se encontró la consulta de esta sesión.");
+        if (!"COMPLETE".equals(operation.view().state())) throw error(HttpStatus.CONFLICT, "Completa primero la consulta de lectura.");
+        Proposal proposal = operation.proposal;
+        ensureExcelAccess(authentication, owner, operation.table, proposal.attachmentId);
+        requireBackupPermission(requireTable(authentication, operation.table));
+        ReadOnlyAssistantSql.CompiledQuery plan = ReadOnlyAssistantSql.compileExport(proposal.plan.preview(),
+                allowedTables(requireCatalog(authentication)), proposal.plan.lookup());
+        Map<String, String> metadata = new java.util.LinkedHashMap<>();
+        metadata.put("Origen", "Consulta autorizada de " + operation.table.replace("asistente_", "").replace('_', ' '));
+        metadata.put("Solicitud de exportación (UTC)", Instant.now().toString());
+        metadata.put("Alcance", plan.requestedLimit() == null ? "Búsqueda completa dentro del presupuesto de exportación"
+                : "Límite lógico de la consulta: " + plan.requestedLimit());
+        metadata.put("Versión del catálogo", context.version());
+        metadata.put("Frescura", "Nueva lectura; los datos pueden cambiar respecto de la vista previa.");
+        if (plan.lookup() != null) metadata.put("Lista de entrada", plan.lookup().values().size() + " criterios distintos; coincidencia exacta.");
+        Runnable authorize = () -> ensureExcelAccess(authentication, owner, operation.table, proposal.attachmentId);
+        return excel.startExport(owner, operationId, operation.table, proposal.attachmentId, metadata, sink -> {
+            try (var permit = maintenance.tryEnterWork()) {
+                if (permit == null) throw error(HttpStatus.CONFLICT, "La base está en mantenimiento.");
+                authorize.run();
+                User actor = requireTable(authentication, operation.table);
+                requireBackupPermission(actor);
+                var backup = backups.createJob(actor);
+                Instant deadline = Instant.now().plusSeconds(150);
+                while (!"LISTO".equals(backup.estado())) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    authorize.run();
+                    if (Set.of("ERROR", "EXPIRADO").contains(backup.estado()) || !Instant.now().isBefore(deadline))
+                        throw error(HttpStatus.CONFLICT, "No se completó el respaldo previo.");
+                    Thread.sleep(500);
+                    backup = backups.getJob(requireTable(authentication, operation.table), backup.jobId());
+                }
+                var payload = backups.getDownloadPayload(requireTable(authentication, operation.table), backup.jobId());
+                try (InputStream file = payload.resource().getInputStream()) {
+                    if (payload.contentLength() <= 0 || file.read() < 0) throw error(HttpStatus.CONFLICT, "El respaldo previo no está disponible.");
+                }
+                authorize.run();
+                final long[] nextCheck = {0};
+                Runnable checkpoint = () -> {
+                    if (System.nanoTime() >= nextCheck[0]) { authorize.run(); nextCheck[0] = System.nanoTime() + TimeUnit.SECONDS.toNanos(1); }
+                };
+                metadata.put("Inicio de lectura de datos (UTC)", Instant.now().toString());
+                queries.stream(plan, new AgentAssistantQueryRepository.QuerySink() {
+                    @Override public void columns(List<String> columns) throws Exception { sink.columns(columns); }
+                    @Override public void row(List<Object> row) throws Exception { sink.row(row); }
+                }, checkpoint);
+                metadata.put("Fin de lectura de datos (UTC)", Instant.now().toString());
+                authorize.run();
+            }
+        }, () -> {
+            authorize.run();
+            requireBackupPermission(requireTable(authentication, operation.table));
+        });
+    }
+
+    public ExportView excelExport(Authentication authentication, String id) {
+        Owner owner = excelOwner(authentication);
+        String table = excel.exportTable(owner, id);
+        ensureExcelAccess(authentication, owner, table, null);
+        requireBackupPermission(requireTable(authentication, table));
+        return excel.export(owner, id);
+    }
+
+    public void cancelExcelExport(Authentication authentication, String id) {
+        excel.cancelExport(excelOwner(authentication), id);
+    }
+
+    public long excelExportSize(Authentication authentication, String id) throws java.io.IOException {
+        excelExport(authentication, id);
+        return excel.exportSize(excelOwner(authentication), id);
+    }
+
+    public void downloadExcel(Authentication authentication, String id, java.io.OutputStream output) throws java.io.IOException {
+        Owner owner = excelOwner(authentication);
+        String table = excel.exportTable(owner, id);
+        excel.download(owner, id, output, () -> {
+            ensureExcelAccess(authentication, owner, table, null);
+            requireBackupPermission(requireTable(authentication, table));
+        });
+    }
+
+    private Owner excelOwner(Authentication authentication) {
+        User actor = requireCatalog(authentication);
+        requireEnabled();
+        try {
+            if (!(authentication.getCredentials() instanceof String token)) throw new IllegalArgumentException();
+            var claims = tokens.parseClaims(token);
+            if (!authentication.getName().equals(claims.getSubject()) || claims.getExpiration() == null
+                    || !Instant.now().isBefore(claims.getExpiration().toInstant())) throw new IllegalArgumentException();
+        } catch (RuntimeException ex) { throw error(HttpStatus.UNAUTHORIZED, "La sesión caducó. Vuelve a iniciar sesión."); }
+        return owner(actor, authentication);
+    }
+
+    private Owner owner(User actor, Authentication authentication) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(
+                    String.valueOf(authentication.getCredentials()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return new Owner(actor.getId().toString(), java.util.HexFormat.of().formatHex(digest) + ":" + connectionEpoch());
+        } catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+    }
+
+    private void ensureExcelAccess(Authentication authentication, Owner expected, String table, String attachmentId) {
+        Owner current = excelOwner(authentication);
+        if (!current.equals(expected)) throw error(HttpStatus.CONFLICT, "La sesión o conexión cambió. Solicita una nueva operación.");
+        if (table != null) requireTable(authentication, table);
+        if (attachmentId != null) excel.requireAttachment(current, attachmentId);
+    }
+
     private void requireBackupPermission(User user) {
         if (!master(user) && UserAccessEvaluator.tabNivel(user, ModuloSistema.OPERACIONES_CRITICAS_BD, "EXPORTACION_DATOS").orElse(0) < 1)
             throw new BackupPermissionRequired();
@@ -304,10 +488,10 @@ public class AgentAssistantService {
             throw error(HttpStatus.SERVICE_UNAVAILABLE, "El asistente no tiene un proveedor de IA habilitado.");
     }
 
-    private String generate(List<AssistantAiGateway.Turn> turns, Set<String> tables) {
+    private String generate(List<AssistantAiGateway.Turn> turns, Set<String> tables, String extraContext) {
         try {
             return gateway.orElseThrow(() -> error(HttpStatus.SERVICE_UNAVAILABLE,
-                    "El asistente no tiene un proveedor de IA habilitado.")).generate(context.instructions(tables), turns);
+                    "El asistente no tiene un proveedor de IA habilitado.")).generate(context.instructions(tables) + extraContext, turns);
         } catch (ResponseStatusException ex) {
             // Provider diagnostics remain outside the public API.
             if (ex.getStatusCode().value() == 429)
@@ -331,8 +515,14 @@ public class AgentAssistantService {
 
     private void cleanup() {
         Instant now = Instant.now();
-        proposals.values().removeIf(p -> !now.isBefore(p.expires));
-        operations.values().removeIf(op -> !op.pending() && !now.isBefore(op.created.plus(OPERATION_TTL)));
+        proposals.values().removeIf(p -> !now.isBefore(p.expires)
+                || p.attachmentExpires != null && !now.isBefore(p.attachmentExpires));
+        operations.values().removeIf(op -> {
+            if (op.proposal.attachmentExpires != null && !now.isBefore(op.proposal.attachmentExpires)) {
+                op.cancel(); return true;
+            }
+            return !op.pending() && !now.isBefore(op.created.plus(OPERATION_TTL));
+        });
     }
 
     private static ResponseStatusException error(HttpStatus status, String message) { return new ResponseStatusException(status, message); }
@@ -341,11 +531,14 @@ public class AgentAssistantService {
     void shutdown() {
         operations.values().forEach(RunningOperation::cancel);
         workers.shutdownNow();
+        expiration.shutdownNow();
         proposals.clear();
         operations.clear();
     }
 
-    public record ChatRequest(String message, List<AssistantAiGateway.Turn> history) { }
+    public record ChatRequest(String message, List<AssistantAiGateway.Turn> history, LookupRequest excel) {
+        public ChatRequest(String message, List<AssistantAiGateway.Turn> history) { this(message, history, null); }
+    }
     public record ChatResponse(String message, ProposalView proposal) { }
     public record ProposalView(String id, String sql, Instant expiresAt) { }
     public record AssistantStatus(boolean enabled, boolean available, String message, boolean readOnly, String connectionId,
@@ -356,20 +549,23 @@ public class AgentAssistantService {
             super(HttpStatus.FORBIDDEN, "La ejecución requiere el permiso independiente de respaldo y exportación de datos. El permiso del asistente no lo concede.");
         }
     }
-    private record Proposal(Long owner, ReadOnlyAssistantSql.CompiledQuery plan, Instant expires, long epoch) { }
+    private record Proposal(Long owner, ReadOnlyAssistantSql.CompiledQuery plan, Instant expires, long epoch,
+                            Owner excelOwner, String attachmentId, Instant attachmentExpires) { }
 
     private static final class RunningOperation {
         private final String id;
         private final Long owner;
         private final String sql;
         private final String table;
+        private final Proposal proposal;
         private final Instant created = Instant.now();
         private String state = "BACKING_UP";
         private String message = "Generando respaldo previo; la consulta todavía no se ejecutó.";
         private String backupId;
         private QueryResult result;
-        private RunningOperation(String id, Long owner, String sql, String table) {
-            this.id = id; this.owner = owner; this.sql = sql; this.table = table;
+        private RunningOperation(String id, Long owner, Proposal proposal) {
+            this.id = id; this.owner = owner; this.sql = proposal.plan.preview(); this.table = proposal.plan.table();
+            this.proposal = proposal;
         }
         private synchronized boolean pending() { return state.equals("BACKING_UP"); }
         private synchronized void setBackup(String id) { backupId = id; }

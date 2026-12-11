@@ -55,7 +55,8 @@ class AgentAssistantServiceTest {
     final User master = User.builder().id(1L).username("master").estado(1).build();
 
     @BeforeEach void createService() {
-        service = new AgentAssistantService(access, Optional.of(gateway), queries, backups, new ObjectMapper(), context, maintenance);
+        service = new AgentAssistantService(access, Optional.of(gateway), queries, backups, new ObjectMapper(), context, maintenance,
+                mock(exotic.app.planta.service.agentassistant.excel.AssistantExcelService.class), mock(exotic.app.planta.security.JwtTokenProvider.class));
         lenient().when(maintenance.tryEnterWork()).thenReturn(workAdmission);
         lenient().when(gateway.connectionId()).thenReturn("initial-connection");
         lenient().when(gateway.usage()).thenReturn(new AssistantAiGateway.Usage(false, null));
@@ -79,7 +80,8 @@ class AgentAssistantServiceTest {
 
     @Test void withoutAnAiProviderTheAssistantStaysUnavailableAndCannotRunQueries() {
         service.shutdown();
-        service = new AgentAssistantService(access, Optional.empty(), queries, backups, new ObjectMapper(), context, maintenance);
+        service = new AgentAssistantService(access, Optional.empty(), queries, backups, new ObjectMapper(), context, maintenance,
+                mock(exotic.app.planta.service.agentassistant.excel.AssistantExcelService.class), mock(exotic.app.planta.security.JwtTokenProvider.class));
         when(access.requireRead(authentication)).thenReturn(master);
         var status = service.status(authentication);
         assertThat(status.enabled()).isFalse();
@@ -233,10 +235,38 @@ class AgentAssistantServiceTest {
         verifyNoInteractions(backups, queries);
     }
 
-    @Test void productsPermissionDoesNotGrantStockOrProductionEvenIfTheModelProposesThem() {
+    @Test void supplierModuleReadWorksWithoutProductsAndThePromptContainsOnlySuppliers() {
+        authorized();
+        var tabs = List.of("CONSULTAR_PROVEEDORES", "CODIFICAR_PROVEEDOR", "MAIN");
+        when(gateway.generate(anyString(), anyList())).thenReturn("""
+                {"kind":"query","message":"Consulta de proveedores.","sql":"SELECT proveedor_id, nombre FROM asistente_proveedores WHERE categoria_materias_primas = TRUE"}
+                """);
+        for (String tab : tabs) {
+            when(access.requireRead(authentication)).thenReturn(reader(Map.of(ModuloSistema.PROVEEDORES, Set.of(tab))));
+            assertThat(service.chat(authentication, request("Consulta proveedores de materias primas")).proposal()).isNotNull();
+        }
+        var prompts = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(gateway, org.mockito.Mockito.times(tabs.size())).generate(prompts.capture(), anyList());
+        for (String prompt : prompts.getAllValues()) {
+            String catalog = prompt.substring(prompt.lastIndexOf("CATALOGO_EJECUTABLE_ACTUAL"));
+            assertThat(catalog).contains("asistente_proveedores:", "categoria_materias_primas")
+                    .doesNotContain("asistente_productos:", "asistente_stock:", "asistente_transacciones:");
+        }
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void supplierPermissionDoesNotGrantProductsEvenIfTheModelProposesThem() {
+        authorized();
+        when(access.requireRead(authentication)).thenReturn(reader(Map.of(ModuloSistema.PROVEEDORES, Set.of("CONSULTAR_PROVEEDORES"))));
+        proposedQuery();
+        assertThat(service.chat(authentication, request("Consulta productos")).proposal()).isNull();
+        verifyNoInteractions(backups, queries);
+    }
+
+    @Test void productsPermissionDoesNotGrantOtherBusinessViewsEvenIfTheModelProposesThem() {
         authorized();
         when(access.requireRead(authentication)).thenReturn(reader(Map.of(ModuloSistema.PRODUCTOS, Set.of("CONSULTA_PRODUCTOS"))));
-        for (String table : List.of("asistente_stock", "asistente_movimientos", "asistente_transacciones",
+        for (String table : List.of("asistente_proveedores", "asistente_stock", "asistente_movimientos", "asistente_transacciones",
                 "asistente_ordenes_produccion", "asistente_ordenes_fabricacion", "asistente_reportes_produccion")) {
             when(gateway.generate(anyString(), anyList())).thenReturn(
                     "{\"kind\":\"query\",\"message\":\"Consulta\",\"sql\":\"SELECT COUNT(*) AS total FROM " + table + "\"}");

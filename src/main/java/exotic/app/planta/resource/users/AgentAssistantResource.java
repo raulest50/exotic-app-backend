@@ -2,6 +2,7 @@ package exotic.app.planta.resource.users;
 
 import exotic.app.planta.service.users.AgentAssistantAccessService;
 import exotic.app.planta.service.agentassistant.AgentAssistantService;
+import exotic.app.planta.service.agentassistant.excel.AssistantExcelService.ExcelFailure;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -63,5 +64,11 @@ public class AgentAssistantResource {
                 failure.getReason() == null ? "No se pudo completar la solicitud del asistente." : failure.getReason());
         if (failure instanceof AgentAssistantService.BackupPermissionRequired) body.setProperty("code", "BACKUP_PERMISSION_REQUIRED");
         return ResponseEntity.status(failure.getStatusCode()).cacheControl(CacheControl.noStore()).body(body);
+    }
+
+    @ExceptionHandler(ExcelFailure.class)
+    public ResponseEntity<ProblemDetail> excelFailure(ExcelFailure failure) {
+        return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore())
+                .body(ProblemDetail.forStatusAndDetail(org.springframework.http.HttpStatusCode.valueOf(failure.status()), failure.getMessage()));
     }
 }

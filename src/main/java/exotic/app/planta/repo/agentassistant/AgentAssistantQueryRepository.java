@@ -30,6 +30,7 @@ public class AgentAssistantQueryRepository {
             connection.setReadOnly(true);
             connection.setAutoCommit(false);
             connection.setNetworkTimeout(ForkJoinPool.commonPool(), 10_000);
+            List<java.sql.Array> arrays = new ArrayList<>();
             try {
                 try (Statement controls = connection.createStatement()) {
                     controls.setQueryTimeout(5);
@@ -46,12 +47,17 @@ public class AgentAssistantQueryRepository {
                         Object value = plan.parameters().get(i);
                         // PostgreSQL infers a bound string's type from its approved column (text/date/timestamp).
                         // Values remain protocol parameters, including strings that resemble SQL.
-                        if (value instanceof String) query.setObject(i + 1, value, Types.OTHER);
+                        if (value instanceof List<?> list) {
+                            java.sql.Array array = connection.createArrayOf("text", list.toArray());
+                            arrays.add(array); query.setArray(i + 1, array);
+                        }
+                        else if (value instanceof String) query.setObject(i + 1, value, Types.OTHER);
                         else query.setObject(i + 1, value);
                     }
                     try (ResultSet results = query.executeQuery()) { return collect(results, plan.rowLimit()); }
                 }
             } finally {
+                for (java.sql.Array array : arrays) try { array.free(); } catch (SQLException ignored) { }
                 connection.rollback();
             }
         } catch (SQLException ex) {
@@ -59,6 +65,66 @@ public class AgentAssistantQueryRepository {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "No se pudo completar la consulta de lectura. Puede ser incompatible o haber superado el tiempo permitido.");
         }
+    }
+
+    /** Export path has its own budget and streams rows; it never materializes the complete result. */
+    public void stream(CompiledQuery plan, QuerySink sink, Runnable authorize) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setReadOnly(true);
+            connection.setAutoCommit(false);
+            connection.setNetworkTimeout(ForkJoinPool.commonPool(), 45_000);
+            List<java.sql.Array> arrays = new ArrayList<>();
+            try {
+                try (Statement controls = connection.createStatement()) {
+                    controls.execute("SET TRANSACTION READ ONLY");
+                    controls.execute("SET LOCAL statement_timeout = '30s'");
+                    controls.execute("SET LOCAL lock_timeout = '500ms'");
+                    controls.execute("SET LOCAL search_path = pg_catalog");
+                }
+                try (PreparedStatement query = connection.prepareStatement(plan.sql())) {
+                    query.setQueryTimeout(30);
+                    query.setFetchSize(100);
+                    query.setMaxRows(plan.rowLimit() + 1);
+                    for (int i = 0; i < plan.parameters().size(); i++) {
+                        Object value = plan.parameters().get(i);
+                        if (value instanceof List<?> list) {
+                            java.sql.Array array = connection.createArrayOf("text", list.toArray());
+                            arrays.add(array); query.setArray(i + 1, array);
+                        } else if (value instanceof String) query.setObject(i + 1, value, Types.OTHER);
+                        else query.setObject(i + 1, value);
+                    }
+                    authorize.run();
+                    try (ResultSet results = query.executeQuery()) {
+                        int width = results.getMetaData().getColumnCount();
+                        if (width < 1 || width > 16) throw new SQLException("Unexpected projection width");
+                        List<String> columns = new ArrayList<>();
+                        for (int i = 1; i <= width; i++) columns.add(results.getMetaData().getColumnLabel(i));
+                        sink.columns(List.copyOf(columns));
+                        int rows = 0;
+                        while (results.next()) {
+                            if ((rows % 100) == 0) authorize.run();
+                            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                            if (++rows > plan.rowLimit()) throw new SQLException("Export exceeds its technical budget");
+                            List<Object> row = new ArrayList<>();
+                            for (int i = 1; i <= width; i++) {
+                                Object value = results.getObject(i);
+                                row.add(value == null || value instanceof Number || value instanceof Boolean ? value : value.toString());
+                            }
+                            sink.row(Collections.unmodifiableList(row));
+                        }
+                        authorize.run();
+                    }
+                }
+            } finally {
+                for (java.sql.Array array : arrays) try { array.free(); } catch (SQLException ignored) { }
+                connection.rollback();
+            }
+        }
+    }
+
+    public interface QuerySink {
+        void columns(List<String> columns) throws Exception;
+        void row(List<Object> row) throws Exception;
     }
 
     private QueryResult collect(ResultSet results, int limit) throws SQLException {

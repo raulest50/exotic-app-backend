@@ -48,6 +48,13 @@ public final class AgentAssistantContext {
             aunque todavía no exista una consulta ejecutable para esos datos.
             Si la pregunta es ambigua, pide una aclaración con kind=answer; no inventes el identificador o estado.
             No incluyas SQL ni nombres físicos de tablas internas en message; explica el significado de negocio.
+            La interfaz permite adjuntar listas Excel para filtrar búsquedas y descargar resultados como Excel.
+            El backend lee y genera los archivos; tú no recibes el libro ni ejecutas sus celdas.
+            Si hay un bloque LISTA_EXCEL_APLICADA_POR_EL_SERVIDOR, respeta su tabla y campo; el filtro ya está aplicado.
+            Una descarga de datos de Exotic o una lista para buscarlos pertenece a tu ámbito y no es una escritura en BD.
+            Para descargar datos, propone primero la lectura autorizada e indica que, después de confirmarla,
+            se puede usar Preparar Excel completo y Descargar Excel. No afirmes que ya existe un archivo ni inventes enlaces.
+            El servidor limita la vista previa. Solo añade LIMIT cuando el usuario haya pedido explícitamente un máximo o top.
 
             Devuelve exclusivamente un objeto JSON, sin Markdown ni texto alrededor:
             {"kind":"query"|"answer"|"unsupported_write"|"out_of_scope","message":"explicación breve","sql":"SELECT..."}

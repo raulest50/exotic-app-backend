@@ -26,7 +26,32 @@ public final class ReadOnlyAssistantSql {
     }
 
     public static CompiledQuery compile(String proposal, Set<String> allowedTables) {
-        return new Parser(proposal, allowedTables).parse();
+        return compile(proposal, allowedTables, null);
+    }
+
+    public static CompiledQuery compile(String proposal, Set<String> allowedTables, LookupFilter lookup) {
+        return new Parser(proposal, allowedTables, lookup, MAX_ROWS).parse();
+    }
+
+    public static CompiledQuery compileExport(String proposal, Set<String> allowedTables, LookupFilter lookup) {
+        return new Parser(proposal, allowedTables, lookup, 50_000).parse();
+    }
+
+    public static List<String> lookupFields(String table) {
+        TableDefinition definition = TABLES.get(table);
+        if (definition == null) return List.of();
+        Set<String> identifiers = Set.of("producto_id", "proveedor_id", "nombre", "lote_numero", "orden_id",
+                "of_id", "transaccion_id", "movimiento_id", "reporte_id");
+        return definition.columns.keySet().stream().filter(identifiers::contains).toList();
+    }
+
+    /** Server-selected scope; spreadsheet cells are bound data, never SQL syntax. */
+    public record LookupFilter(String table, String field, List<String> values) {
+        public LookupFilter {
+            if (table == null || field == null || !lookupFields(table).contains(field) || values == null || values.isEmpty() || values.size() > 5000
+                    || values.stream().anyMatch(v -> v == null || v.isBlank() || v.length() > 512)) throw rejected();
+            values = List.copyOf(values);
+        }
     }
 
     public static Set<String> tableNames() { return TABLES.keySet(); }
@@ -54,13 +79,19 @@ public final class ReadOnlyAssistantSql {
                 SQL admitido: un SELECT sobre UNA tabla virtual, columnas explícitas, AS alias,
                 WHERE con comparaciones, AND/OR/NOT, paréntesis, LIKE/ILIKE, IN y IS NULL;
                 GROUP BY, ORDER BY y LIMIT. COUNT(*), COUNT(DISTINCT columna), SUM/AVG/MIN/MAX/LOWER/UPPER.
-                Identificadores sin comillas, literales de texto con comillas simples. Máximo 200 filas.
+                Identificadores sin comillas, literales de texto con comillas simples.
+                El servidor limita la vista previa a 200 filas; la descarga completa tiene límites propios.
+                No añadas LIMIT por ese límite técnico: úsalo solo si el usuario pide explícitamente un top o cantidad máxima.
                 No usar SELECT *, WITH, JOIN, subconsultas, UNION, casts, esquemas, comentarios ni otras funciones.
                 """).toString();
     }
 
-    public record CompiledQuery(String sql, List<Object> parameters, int rowLimit, String preview, String table) {
+    public record CompiledQuery(String sql, List<Object> parameters, int rowLimit, String preview, String table,
+                                LookupFilter lookup, Integer requestedLimit) {
         public CompiledQuery { parameters = List.copyOf(parameters); }
+        public CompiledQuery(String sql, List<Object> parameters, int rowLimit, String preview, String table) {
+            this(sql, parameters, rowLimit, preview, table, null, null);
+        }
     }
 
     private record TableDefinition(Map<String, String> columns, String sql, String notes) { }
@@ -88,6 +119,30 @@ public final class ReadOnlyAssistantSql {
         tables.put("asistente_materiales", table("SELECT " + productColumns
                 + ", tipo_material, punto_reorden, consumo_directo FROM public.productos WHERE tipo_producto = 'M'",
                 "Solo materiales. punto_reorden=-1 desactiva su alerta; no es el saldo actual.", materialFields.toArray(String[]::new)));
+        tables.put("asistente_proveedores", table("""
+                SELECT p.id AS proveedor_id, p.nombre, p.tipo_identificacion, p.ciudad, p.departamento,
+                       p.fecha_registro, p.condicion_pago, p.lead_time_negociado,
+                       p.limite_recepciones_parciales_ocm,
+                       (0 = ANY(p.categorias)) AS categoria_servicios_operativos,
+                       (1 = ANY(p.categorias)) AS categoria_materias_primas,
+                       (2 = ANY(p.categorias)) AS categoria_materiales_empaque,
+                       (3 = ANY(p.categorias)) AS categoria_servicios_administrativos,
+                       (4 = ANY(p.categorias)) AS categoria_equipos_otros_servicios
+                FROM public.proveedores p
+                """,
+                "Una fila por proveedor, aunque tenga varias categorías. proveedor_id es la identificación comercial (CC/NIT), no la clave interna. "
+                        + "Las categorías son clasificaciones del maestro, no vínculos con materiales concretos; NULL indica clasificación desconocida. "
+                        + "lead_time_negociado son días calendario de referencia; NULL indica sin configurar, no mide desempeño real. "
+                        + "limite_recepciones_parciales_ocm es un límite configurado, no las recepciones restantes de una compra. "
+                        + "condicion_pago conserva el texto almacenado sin normalizar códigos. No hay campo activo/inactivo. "
+                        + "No incluye contactos, documentos, régimen tributario, órdenes, pagos ni precios.",
+                "proveedor_id:texto", "nombre:texto", "tipo_identificacion:0 CC / 1 NIT",
+                "ciudad:texto o nulo", "departamento:texto o nulo", "fecha_registro:fecha y hora",
+                "condicion_pago:texto literal", "lead_time_negociado:número o nulo",
+                "limite_recepciones_parciales_ocm:número",
+                "categoria_servicios_operativos:booleano o nulo", "categoria_materias_primas:booleano o nulo",
+                "categoria_materiales_empaque:booleano o nulo", "categoria_servicios_administrativos:booleano o nulo",
+                "categoria_equipos_otros_servicios:booleano o nulo"));
         tables.put("asistente_stock", table("""
                 SELECT p.producto_id, p.nombre, p.tipo_producto, p.tipo_unidades, p.stock_minimo,
                        p.tipo_material, p.punto_reorden,
@@ -300,12 +355,16 @@ public final class ReadOnlyAssistantSql {
         private final Set<String> columns = new LinkedHashSet<>();
         private final Set<String> aliases = new LinkedHashSet<>();
         private final Set<String> allowedTables;
+        private final LookupFilter lookup;
+        private final int maximum;
         private int position;
 
-        private Parser(String source, Set<String> allowedTables) {
+        private Parser(String source, Set<String> allowedTables, LookupFilter lookup, int maximum) {
             tokens = tokenize(source);
             this.source = source.trim();
             this.allowedTables = Set.copyOf(allowedTables);
+            this.lookup = lookup;
+            this.maximum = maximum;
         }
 
         private CompiledQuery parse() {
@@ -327,6 +386,13 @@ public final class ReadOnlyAssistantSql {
             TableDefinition definition = TABLES.get(table);
             if (definition == null || !allowedTables.contains(table)) throw rejected();
             if (aliases.stream().anyMatch(definition.columns::containsKey)) throw rejected();
+            String projection = definition.sql;
+            if (lookup != null) {
+                if (!lookup.table.equals(table)) throw rejected();
+                projection = "SELECT * FROM (" + projection + ") AS excel_scope WHERE CAST("
+                        + quoted(lookup.field) + " AS text) = ANY (?)";
+                parameters.add(lookup.values);
+            }
             String where = take("where") ? " WHERE " + predicate(0) : "";
             String group = "";
             if (take("group")) { require("by"); group = " GROUP BY " + expressions(false); }
@@ -343,23 +409,26 @@ public final class ReadOnlyAssistantSql {
                 } while (take(","));
                 order = " ORDER BY " + String.join(", ", ordering);
             }
-            int limit = MAX_ROWS;
+            int limit = maximum;
+            Integer requestedLimit = null;
             if (take("limit")) {
                 Token token = next();
                 if (token.kind != Kind.NUMBER || !token.value.matches("[0-9]{1,6}")) throw rejected();
                 int requested = Integer.parseInt(token.value);
                 if (requested < 1) throw rejected();
-                limit = Math.min(requested, MAX_ROWS);
+                requestedLimit = requested;
+                limit = Math.min(requested, maximum);
             }
             take(";");
             if (peek().kind != Kind.END) throw rejected();
             for (String column : columns) {
                 if (!definition.columns.containsKey(column)) throw rejected();
             }
-            String sql = "WITH " + quoted(table) + " AS (" + definition.sql + ") SELECT " + distinct
+            int fetchLimit = requestedLimit != null && requestedLimit <= maximum ? limit : limit + 1;
+            String sql = "WITH " + quoted(table) + " AS (" + projection + ") SELECT " + distinct
                     + String.join(", ", selection) + " FROM " + quoted(table) + where + group + order
-                    + " LIMIT " + (limit + 1);
-            return new CompiledQuery(sql, parameters, limit, source, table);
+                    + " LIMIT " + fetchLimit;
+            return new CompiledQuery(sql, parameters, limit, source, table, lookup, requestedLimit);
         }
 
         private String expressions(boolean allowAlias) {
