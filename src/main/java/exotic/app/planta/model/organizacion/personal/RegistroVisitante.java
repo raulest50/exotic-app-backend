@@ -101,6 +101,27 @@ public class RegistroVisitante {
     @Column(name = "salida_registrada_por_username", length = 255)
     private String salidaRegistradaPorUsername;
 
+    @JsonIgnore
+    @JdbcTypeCode(SqlTypes.BINARY)
+    @Column(name = "firma_salida_contenido", columnDefinition = "BYTEA")
+    private byte[] firmaSalidaContenido;
+
+    @JsonIgnore
+    @Column(name = "firma_salida_sha256", length = 64)
+    private String firmaSalidaSha256;
+
+    @JsonIgnore
+    @Column(name = "firma_salida_autorizacion_texto", columnDefinition = "TEXT")
+    private String firmaSalidaAutorizacionTexto;
+
+    @JsonIgnore
+    @Column(name = "firma_salida_version", length = 40)
+    private String firmaSalidaVersion;
+
+    @JsonIgnore
+    @Column(name = "firma_salida_aceptada_en", columnDefinition = "TIMESTAMP WITH TIME ZONE")
+    private Instant firmaSalidaAceptadaEn;
+
     public RegistroVisitante(String cedula, String nombreCompleto, Integer edad,
                              Genero genero, Motivo motivo, String motivoOtro, String cargoEmpresa,
                              TipoIngreso tipoIngreso, String areaPersonaVisita, String consentimientoVersion,

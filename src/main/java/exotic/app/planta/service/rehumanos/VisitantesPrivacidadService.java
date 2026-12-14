@@ -2,6 +2,7 @@ package exotic.app.planta.service.rehumanos;
 
 import exotic.app.planta.model.organizacion.personal.VisitantesConfiguracion;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.Configuracion;
+import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.AvisoFirmaSalida;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.GuardarConfiguracionRequest;
 import exotic.app.planta.repo.personal.VisitantesConfiguracionRepo;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,13 +19,16 @@ import java.text.Normalizer;
 import java.time.Clock;
 import java.util.HexFormat;
 
-/** Aviso exclusivo del registro de ingresos; no reutiliza consentimientos de Usuarios. */
+/** Avisos de ingreso y firma de salida; no reutiliza consentimientos de Usuarios. */
 @Service
 @Transactional(readOnly = true)
 public class VisitantesPrivacidadService {
     private static final String RESPONSABLE = "Laboratorios Novum S.A.S.";
     private static final String AUTORIZACION_DATOS = "Soy mayor de edad y autorizo el tratamiento de mis datos para las finalidades informadas.";
     private static final String AUTORIZACION_FIRMA = "Autorizo guardar y consultar la imagen de mi firma, tratada como dato sensible, como constancia de este registro. Puedo continuar sin firmar. Al firmar confirmo los datos registrados.";
+    private static final String AUTORIZACION_FIRMA_SALIDA = "Autorizo guardar y consultar la imagen de mi firma, tratada como dato sensible, como constancia de mi salida de la planta en la fecha y hora informadas. Puedo registrar la salida sin firmar. Esta imagen no certifica ni autentica por sí sola mi identidad.";
+    private static final AvisoFirmaSalida AVISO_FIRMA_SALIDA = new AvisoFirmaSalida(
+            "salida-" + sha256(AUTORIZACION_FIRMA_SALIDA).substring(0, 24), AUTORIZACION_FIRMA_SALIDA);
     private final Aviso avisoEntorno;
     private final VisitantesConfiguracionRepo configuracionRepo;
     private final Clock applicationClock;
@@ -95,6 +99,17 @@ public class VisitantesPrivacidadService {
             throw new IllegalArgumentException("Revise el aviso vigente y autorice el tratamiento de datos.");
         }
         return aviso;
+    }
+
+    /** La recepcion puede cerrar visitas aunque el autorregistro publico este deshabilitado. */
+    public AvisoFirmaSalida obtenerAvisoFirmaSalida() { return AVISO_FIRMA_SALIDA; }
+
+    public AvisoFirmaSalida exigirVersionFirmaSalida(String version) {
+        if (!AVISO_FIRMA_SALIDA.version().equals(version)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Revise la autorización vigente de firma de salida antes de continuar.");
+        }
+        return AVISO_FIRMA_SALIDA;
     }
 
     private VisitantesConfiguracion exigirConfiguracion() {

@@ -12,6 +12,8 @@ Los incrementos actuales de `db/migration-v1-202612` son:
 | --- | --- | --- |
 | V002 | Roles de ruta de proceso por etapa | V139 |
 | V003 | Configuracion de privacidad de visitantes | V138 |
+| V004 | Firma opcional al confirmar salida de visitantes | V140 |
+| V005 | Asignacion estructurada de cargos de personal y ocupacion UNA/VARIAS | V141 |
 
 V003 conserva el SQL revisado de V138 en una migracion independiente; crea
 `visitantes_configuracion` y su borrador deshabilitado sin modificar visitas
@@ -23,6 +25,23 @@ Hibernate permanece en `validate` y requiere la tabla de configuracion antes
 de completar el arranque. La admision y el ensayo de deployment deben reconocer
 estos incrementos y verificar el primer arranque y un reinicio sin pendientes;
 la presencia de V003 en el repositorio no acredita su ejecucion en staging.
+
+V004 agrega la evidencia de firma de salida en columnas independientes, sin
+modificar registros ni firmas de ingreso anteriores. Es equivalente a V140 de
+la linea historica y se aplica exclusivamente en la ubicacion consolidada,
+despues de V003. Su presencia local no acredita aplicacion a ninguna base ni
+admision de una imagen; esas comprobaciones pertenecen al despliegue autorizado.
+
+V005 agrega el vinculo nullable de cada trabajador con un cargo, su version de
+asignacion, la politica de ocupacion del cargo (VARIAS por defecto) y un historial
+inmutable por lote. No asocia textos antiguos por coincidencia ni convierte la
+cuenta responsable del cargo en un ocupante. La FK impide eliminar cargos
+ocupados; los triggers verifican la capacidad UNA y las transiciones de version
+usando el mismo singleton que serializa los guardados del organigrama. Inicializa
+ese estado tecnico solo si falta, sin alterar revisiones existentes. Su SQL es
+equivalente a V141 de la linea historica y no modifica V001 ni sus huellas.
+La aplicacion a bases, su ensayo y la admision de deployment quedan pendientes;
+la compilacion local no comprueba la ejecucion de estas migraciones.
 
 El manifiesto `docs/flyway/consolidacion-v1-202612.manifest.json` registra la
 evidencia disponible al preparar la raiz. Los resultados posteriores de CI y

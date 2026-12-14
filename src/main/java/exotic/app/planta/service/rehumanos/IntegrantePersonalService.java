@@ -126,8 +126,18 @@ public class IntegrantePersonalService {
         if (request.getId() != null && !Objects.equals(request.getId(), id)) {
             throw new IllegalArgumentException("La cédula del cuerpo no coincide con la cédula de la ruta.");
         }
-        IntegrantePersonal integrante = integrantePersonalRepo.findById(id)
+        IntegrantePersonal integrante = integrantePersonalRepo.findByIdForUpdate(id)
                 .orElseThrow(() -> new EntityNotFoundException("Integrante de personal no encontrado: " + id));
+
+        if (integrante.getCargoOrganigrama() != null
+                && !Objects.equals(normalizeOptional(request.getCargo()), integrante.getCargoVigente())) {
+            throw new IllegalArgumentException("El cargo vinculado al organigrama se administra desde Asignación de cargos.");
+        }
+        if (integrante.getCargoOrganigrama() == null
+                && !Objects.equals(integrante.getCargo(), normalizeOptional(request.getCargo()))) {
+            // Una bandeja que haya revisado el texto legado también debe detectar su modificación.
+            integrante.setVersionAsignacionCargo(Math.addExact(integrante.getVersionAsignacionCargo(), 1));
+        }
 
         Map<String, Object> valoresAnteriores = new LinkedHashMap<>();
         Map<String, Object> valoresNuevos = new LinkedHashMap<>();
@@ -193,7 +203,9 @@ public class IntegrantePersonalService {
         integrante.setFechaIngreso(request.getFechaIngreso());
         integrante.setNumeroCuentaBancaria(normalizeOptional(request.getNumeroCuentaBancaria()));
         integrante.setBanco(normalizeOptional(request.getBanco()));
-        integrante.setCargo(normalizeOptional(request.getCargo()));
+        if (integrante.getCargoOrganigrama() == null) {
+            integrante.setCargo(normalizeOptional(request.getCargo()));
+        }
         integrante.setDepartamento(request.getDepartamento());
         integrante.setCentroDeCosto(normalizeOptional(request.getCentroDeCosto()));
         integrante.setCentroDeProduccion(normalizeOptional(request.getCentroDeProduccion()));
@@ -236,7 +248,7 @@ public class IntegrantePersonalService {
         track(anteriores, nuevos, "fechaIngreso", current.getFechaIngreso(), request.getFechaIngreso());
         track(anteriores, nuevos, "numeroCuentaBancaria", current.getNumeroCuentaBancaria(), normalizeOptional(request.getNumeroCuentaBancaria()));
         track(anteriores, nuevos, "banco", current.getBanco(), normalizeOptional(request.getBanco()));
-        track(anteriores, nuevos, "cargo", current.getCargo(), normalizeOptional(request.getCargo()));
+        track(anteriores, nuevos, "cargo", current.getCargoVigente(), normalizeOptional(request.getCargo()));
         track(anteriores, nuevos, "departamento", current.getDepartamento(), request.getDepartamento());
         track(anteriores, nuevos, "centroDeCosto", current.getCentroDeCosto(), normalizeOptional(request.getCentroDeCosto()));
         track(anteriores, nuevos, "centroDeProduccion", current.getCentroDeProduccion(), normalizeOptional(request.getCentroDeProduccion()));

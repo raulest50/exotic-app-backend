@@ -87,7 +87,8 @@ class ConsumoSemiterminadoAreaIntegrationTest {
     private static final String[] MIGRATIONS = {
             "db/migration-v1-202612/V001__esquema_actual_consolidado_202612.sql",
             "db/migration/V138__configuracion_privacidad_visitantes.sql",
-            "db/migration/V139__roles_ruta_proceso_por_etapa.sql"
+            "db/migration/V139__roles_ruta_proceso_por_etapa.sql",
+            "db/migration/V140__firma_salida_visitantes.sql"
     };
     private static LocalContainerEntityManagerFactoryBean factory;
     private static EntityManagerFactory entityManagerFactory;
@@ -214,7 +215,7 @@ class ConsumoSemiterminadoAreaIntegrationTest {
                 .baselineOnMigrate(false).cleanDisabled(true).validateOnMigrate(true)
                 .validateMigrationNaming(true);
         if (location.equals("db/migration")) {
-            // El historial original parte de un esquema preexistente: se ensaya un upgrade V137→V139,
+            // El historial original parte de un esquema preexistente: se ensaya un upgrade V137→V140,
             // sembrando la raiz V137 en otra tabla de historial SOLO de esta base efimera.
             Flyway.configure().dataSource(dataSource).locations("classpath:db/migration-v1-202612")
                     .target("1").table("fixture_seed_history").cleanDisabled(true).load().migrate();

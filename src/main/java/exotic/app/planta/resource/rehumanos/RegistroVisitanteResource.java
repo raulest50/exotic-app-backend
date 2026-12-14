@@ -2,6 +2,7 @@ package exotic.app.planta.resource.rehumanos;
 
 import exotic.app.planta.dto.ErrorResponse;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.Registro;
+import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.AvisoFirmaSalida;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.RegistrarSalidaRequest;
 import exotic.app.planta.model.users.ModuloSistema;
 import exotic.app.planta.model.users.User;
@@ -60,6 +61,21 @@ public class RegistroVisitanteResource {
                 .body(service.registrarSalida(id, request, actor.getId(), actor.getUsername()));
     }
 
+    @GetMapping("/aviso-salida")
+    public ResponseEntity<AvisoFirmaSalida> avisoSalida(Authentication authentication) {
+        guard.requireTabAccess(authentication, ModuloSistema.PERSONAL_PLANTA, "CONTROL_VISITANTES", 2,
+                "No tiene permiso para registrar salidas de visitantes.");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.obtenerAvisoFirmaSalida());
+    }
+
+    @GetMapping(value = "/{id}/firma-salida", produces = MediaType.IMAGE_PNG_VALUE)
+    public ResponseEntity<byte[]> firmaSalida(Authentication authentication, @PathVariable Long id) {
+        guard.requireTabAccess(authentication, ModuloSistema.PERSONAL_PLANTA, "CONTROL_VISITANTES", 1,
+                "No tiene acceso a Gestion Humana / Control de visitantes.");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
+                .header("X-Content-Type-Options", "nosniff").body(service.obtenerFirmaSalida(id));
+    }
+
     @GetMapping(value = "/{id}/firma", produces = MediaType.IMAGE_PNG_VALUE)
     public ResponseEntity<byte[]> firma(Authentication authentication, @PathVariable Long id) {
         guard.requireTabAccess(authentication, ModuloSistema.PERSONAL_PLANTA, "CONTROL_VISITANTES", 1,
@@ -72,13 +88,15 @@ public class RegistroVisitanteResource {
     public ResponseEntity<ErrorResponse> filtrosInvalidos() {
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(new ErrorResponse(
                 "Solicitud invalida", "Revise la fecha (AAAA-MM-DD), las horas (HH:mm, desde no mayor que hasta), "
-                + "el nombre (maximo 160 caracteres), el registro y la paginacion (pagina desde 0, tamano de 1 a 50)."));
+                + "el nombre (maximo 160 caracteres), el registro, la firma opcional y su autorización, "
+                + "y la paginacion (pagina desde 0, tamano de 1 a 50)."));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorResponse> salidaInvalida() {
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(new ErrorResponse(
-                "Solicitud invalida", "Envie solo fechaSalida como texto ISO 8601 con offset."));
+                "Solicitud invalida", "Envie fechaSalida como texto ISO 8601 con offset. La firma opcional requiere "
+                + "autorizaFirmaSalida, firmaSalidaBase64 y firmaSalidaVersion con sus tipos correctos."));
     }
 
     @ExceptionHandler(ResponseStatusException.class)

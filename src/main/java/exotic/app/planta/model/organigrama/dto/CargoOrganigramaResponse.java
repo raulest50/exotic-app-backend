@@ -11,9 +11,11 @@ public record CargoOrganigramaResponse(
         double posicionX,
         double posicionY,
         int nivel,
-        String urlDocManualFunciones
+        String urlDocManualFunciones,
+        Cargo.PoliticaOcupacion politicaOcupacion,
+        long ocupantes
 ) {
-    public static CargoOrganigramaResponse fromEntity(Cargo cargo) {
+    public static CargoOrganigramaResponse fromEntity(Cargo cargo, long ocupantes) {
         return new CargoOrganigramaResponse(
                 cargo.getIdCargo(),
                 cargo.getTituloCargo(),
@@ -23,7 +25,9 @@ public record CargoOrganigramaResponse(
                 cargo.getPosicionX(),
                 cargo.getPosicionY(),
                 cargo.getNivel(),
-                publicManualLocation(cargo.getUrlDocManualFunciones())
+                publicManualLocation(cargo.getUrlDocManualFunciones()),
+                cargo.getPoliticaOcupacion(),
+                ocupantes
         );
     }
 

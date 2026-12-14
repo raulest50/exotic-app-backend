@@ -62,7 +62,7 @@ import static org.mockito.Mockito.*;
 /**
  * PostgreSQL, Flyway, Hibernate y transacciones reales, sin iniciar la aplicacion.
  * Solo se simulan directivas y colaboradores de ejecucion/proyeccion documental.
- * El directorio temporal V1 y V119–V137 construye exclusivamente este fixture;
+ * El directorio temporal V1 y V119–V140 construye exclusivamente este fixture;
  * no valida la configuracion operativa actual del perfil schema-v1.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -92,7 +92,10 @@ class MpsFabricacionWorkflowIntegrationTest {
             "db/migration/V134__reporte_produccion_etapa.sql",
             "db/migration/V135__datos_ingreso_y_consentimiento_visitantes.sql",
             "db/migration/V136__registro_visitante_salida.sql",
-            "db/migration/V137__mps_of_lotes_entrega.sql"
+            "db/migration/V137__mps_of_lotes_entrega.sql",
+            "db/migration/V138__configuracion_privacidad_visitantes.sql",
+            "db/migration/V139__roles_ruta_proceso_por_etapa.sql",
+            "db/migration/V140__firma_salida_visitantes.sql"
     };
     private static LocalContainerEntityManagerFactoryBean factory;
     private static EntityManagerFactory entityManagerFactory;

@@ -4,6 +4,7 @@ import exotic.app.planta.model.organizacion.personal.RegistroVisitante;
 import exotic.app.planta.model.organizacion.personal.RegistroVisitante.Estado;
 import exotic.app.planta.model.organizacion.personal.RegistroVisitante.Motivo;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.Confirmacion;
+import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.AvisoFirmaSalida;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.CrearRequest;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.Registro;
 import exotic.app.planta.model.organizacion.personal.dto.VisitanteDTOs.RegistrarSalidaRequest;
@@ -45,6 +46,11 @@ public class RegistroVisitanteService {
     @Transactional
     public Confirmacion registrar(CrearRequest request) {
         if (request == null) throw new IllegalArgumentException("Solicitud requerida.");
+        if (Boolean.TRUE.equals(request.autorizaFirma())
+                || (request.firmaBase64() != null && !request.firmaBase64().isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "La firma se registra al confirmar la salida.");
+        }
         var aviso = privacidadService.exigirAceptacion(request.aceptaDatosPersonales(), request.consentimientoVersion());
         String cedula = normalizarTexto(request.cedula(), 10);
         String nombreCompleto = normalizarTexto(request.nombreCompleto(), 160);
@@ -75,12 +81,9 @@ public class RegistroVisitanteService {
         String cargoEmpresa = request.cargoEmpresa() == null || request.cargoEmpresa().isBlank()
                 ? null : normalizarTexto(request.cargoEmpresa(), 160);
         String areaPersonaVisita = normalizarTexto(request.areaPersonaVisita(), 160);
-        var firma = firmaService.validar(request.firmaBase64(), request.autorizaFirma());
-
         RegistroVisitante registro = new RegistroVisitante(cedula, nombreCompleto, request.edad(),
                 request.genero(), request.motivo(), motivoOtro, cargoEmpresa, request.tipoIngreso(), areaPersonaVisita,
-                aviso.version(), aviso.textoAceptado(), firma == null ? null : firma.contenido(),
-                firma == null ? null : firma.sha256(), firma == null ? null : aviso.autorizacionFirma(), applicationClock.instant());
+                aviso.version(), aviso.textoAceptado(), null, null, null, applicationClock.instant());
         RegistroVisitante guardado = repo.save(registro);
         return new Confirmacion(guardado.getFechaRegistro());
     }
@@ -125,6 +128,13 @@ public class RegistroVisitanteService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "La fecha de salida debe ser texto ISO 8601 con offset, por ejemplo 2026-11-25T15:30:00-05:00.");
         }
+        var firma = firmaService.validar(request.firmaSalidaBase64(), request.autorizaFirmaSalida());
+        AvisoFirmaSalida avisoFirma = firma == null ? null
+                : privacidadService.exigirVersionFirmaSalida(request.firmaSalidaVersion());
+        if (firma == null && request.firmaSalidaVersion() != null && !request.firmaSalidaVersion().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "La versión de firma de salida requiere una firma autorizada.");
+        }
         Instant registradaEn = applicationClock.instant();
         if (fechaSalida.isBefore(actual.getFechaRegistro()) || fechaSalida.isAfter(registradaEn)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -135,6 +145,9 @@ public class RegistroVisitanteService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario no disponible.");
         }
         repo.registrarSalida(id, fechaSalida, registradaEn, actorId, actorUsername,
+                firma == null ? null : firma.contenido(), firma == null ? null : firma.sha256(),
+                avisoFirma == null ? null : avisoFirma.autorizacionFirma(),
+                avisoFirma == null ? null : avisoFirma.version(), firma == null ? null : registradaEn,
                 Estado.PENDIENTE_SALIDA, Estado.SALIO);
         RegistroVisitanteRepo.Resumen resultado = exigirResumen(id);
         if (resultado.getEstado() != Estado.SALIO) {
@@ -152,12 +165,20 @@ public class RegistroVisitanteService {
         return new Registro(r.getId(), r.getCedula(), r.getNombreCompleto(), r.getEdad(), r.getGenero(),
                 r.getMotivo(), r.getMotivoOtro(), r.getFechaRegistro(), r.getCargoEmpresa(), r.getTipoIngreso(),
                 r.getAreaPersonaVisita(), r.getFirmaRegistrada(), r.getEstado(), r.getFechaSalida(),
-                r.getSalidaRegistradaEn(), r.getSalidaRegistradaPorId(), r.getSalidaRegistradaPorUsername());
+                r.getSalidaRegistradaEn(), r.getSalidaRegistradaPorId(), r.getSalidaRegistradaPorUsername(),
+                r.getFirmaSalidaRegistrada());
     }
 
     public byte[] obtenerFirma(Long id) {
         if (id == null || id <= 0) throw new IllegalArgumentException("Registro invalido.");
         return repo.obtenerFirma(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    public AvisoFirmaSalida obtenerAvisoFirmaSalida() { return privacidadService.obtenerAvisoFirmaSalida(); }
+
+    public byte[] obtenerFirmaSalida(Long id) {
+        if (id == null || id <= 0) throw new IllegalArgumentException("Registro invalido.");
+        return repo.obtenerFirmaSalida(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     private static String normalizarTexto(String valor, int maximo) {

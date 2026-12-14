@@ -24,6 +24,7 @@ public class IntegrantePersonalDetalleDTO {
     private String numeroCuentaBancaria;
     private String banco;
     private String cargo;
+    private String cargoOrganigramaId;
     private IntegrantePersonal.Departamento departamento;
     private String centroDeCosto;
     private String centroDeProduccion;
@@ -52,7 +53,8 @@ public class IntegrantePersonalDetalleDTO {
                 .fechaIngreso(integrante.getFechaIngreso())
                 .numeroCuentaBancaria(integrante.getNumeroCuentaBancaria())
                 .banco(integrante.getBanco())
-                .cargo(integrante.getCargo())
+                .cargo(integrante.getCargoVigente())
+                .cargoOrganigramaId(integrante.getCargoOrganigrama() == null ? null : integrante.getCargoOrganigrama().getIdCargo())
                 .departamento(integrante.getDepartamento())
                 .centroDeCosto(integrante.getCentroDeCosto())
                 .centroDeProduccion(integrante.getCentroDeProduccion())

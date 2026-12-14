@@ -1,9 +1,14 @@
-# Registro de ingresos, salidas y firma opcional
+# Registro de ingresos, salidas y firma opcional de salida
 
 El formulario público `/visitantes-registro` pertenece a Gestión Humana. Requiere
 tipo de ingreso, área/persona a visitar y autorización de datos; cargo/empresa es
 opcional. El autorregistro es para mayores de edad. Los ingresos de menores deben
 gestionarse en recepción mediante un procedimiento representado, fuera de este flujo.
+La captura de firma se realiza únicamente al confirmar la salida en recepción.
+Los ingresos nuevos no admiten `autorizaFirma=true` ni una imagen no vacía:
+devuelven 400 con «La firma se registra al confirmar la salida». Omitir los campos
+anteriores o enviar autorización falsa/nula sin imagen mantiene la compatibilidad.
+Las imágenes y evidencias de ingreso ya guardadas se conservan sin reinterpretarlas.
 
 ## Configuración desde Administración global
 
@@ -57,25 +62,41 @@ contractual E2E consume estos contratos y no se ha ejecutado en esta iteración.
 
 ## Firma y evidencia
 
-La firma es una imagen opcional, con autorización específica previa e independiente
-del consentimiento general. Puede enviarse el registro sin firma. No autentica la
+La firma de salida es una imagen opcional, con autorización específica previa e
+independiente del consentimiento general de ingreso. Puede cerrarse la visita sin
+firma. No autentica la
 identidad y no se presenta como firma digital certificada.
 
 El servidor guarda el texto exacto y la versión aceptados, la fecha del servidor,
-y, cuando se autoriza firma, el PNG normalizado con su SHA-256 y el texto de esa
-autorización. El hash detecta cambios de contenido; no acredita quién firmó. No se
+y, cuando se autoriza firma de salida, el PNG normalizado con su SHA-256, el texto
+y la versión de esa autorización y el instante de aceptación. Esta evidencia se
+almacena en columnas `firma_salida_*`, separadas de la evidencia de ingreso.
+El instante de aceptación coincide con `salidaRegistradaEn`, no con la salida
+informada, que puede ser anterior. El hash detecta cambios de contenido; no acredita quién firmó. No se
 guardan presión, velocidad, trazos, IP ni huellas del dispositivo. Históricos
 permanecen sin evidencia nueva: no se atribuye consentimiento retroactivo.
 
 El PNG se valida a 900×300 píxeles y máximo 128 KiB, se decodifica con dimensiones
-comprobadas previamente y se recodifica sin metadatos. JSON público máximo 192 KiB.
+comprobadas previamente y se recodifica sin metadatos. El JSON público y el PATCH
+de salida admiten máximo 192 KiB, incluso sin Content-Length. La cuota de 120
+solicitudes por minuto corresponde solo al POST público, no al PATCH autenticado.
 El listado usa selección explícita sin binarios ni textos completos de consentimiento.
-La imagen sólo se obtiene en `GET /gestion-humana/visitantes/{id}/firma` con permiso
-`PERSONAL_PLANTA/CONTROL_VISITANTES`, sin caché.
+La imagen de salida se obtiene en
+`GET /gestion-humana/visitantes/{id}/firma-salida`, con nivel 1 de
+`PERSONAL_PLANTA/CONTROL_VISITANTES`, sin caché. El endpoint anterior
+`GET /gestion-humana/visitantes/{id}/firma` conserva exclusivamente las imágenes
+históricas de ingreso; `firmaRegistrada` mantiene ese significado y el resumen
+añade `firmaSalidaRegistrada` para la imagen del cierre.
+
+`GET /gestion-humana/visitantes/aviso-salida` requiere nivel 2 y devuelve
+`{version, autorizacionFirma}`. Su versión depende del texto específico de salida;
+el servidor comprueba la versión enviada y conserva su propio texto. Esta consulta
+y el cierre funcionan independientemente de que el autorregistro público esté
+habilitado. No reciben textos de autorización elegidos por el cliente.
 
 El aviso público se consulta sin credenciales en `GET /api/public/visitantes/aviso`.
 El POST exige aceptación booleana y la versión del aviso mostrado; sus textos se
-fijan en servidor. Los nuevos campos y autorizaciones amplían el contrato del POST.
+fijan en servidor. Los campos de autorización de datos amplían el contrato del POST.
 Desplegar frontend y backend coordinadamente; los consumidores antiguos no envían
 los nuevos campos obligatorios. No se ejecutó la suite contractual E2E.
 
@@ -103,20 +124,32 @@ V136 amplía la visita existente. Clasifica los registros previos como
 `SIN_SEGUIMIENTO` (sin salida inferida) y crea los nuevos como `PENDIENTE_SALIDA`.
 No existe reapertura ni edición del cierre en esta versión.
 
-`PATCH /gestion-humana/visitantes/{id}/salida` admite exclusivamente
-`{"fechaSalida":"2026-11-25T13:00:00-05:00"}`. La fecha debe incluir offset.
+`PATCH /gestion-humana/visitantes/{id}/salida` conserva el cuerpo sin firma
+`{"fechaSalida":"2026-11-25T13:00:00-05:00"}`. Para aportar una firma se añaden
+`autorizaFirmaSalida: true`, `firmaSalidaBase64` y `firmaSalidaVersion`. La imagen
+es base64 de PNG sin prefijo data URL. Se rechazan campos desconocidos y tipos
+incorrectos; una imagen exige autorización verdadera y versión vigente, y una
+autorización verdadera exige imagen válida. La fecha debe incluir offset.
 El servidor verifica `fechaRegistro <= fechaSalida <= salidaRegistradaEn`;
 obtiene `salidaRegistradaEn` de su reloj sin truncarlo y guarda instantáneas
 del ID y username del usuario autenticado. Permite fechas anteriores cuando
 son posteriores al ingreso. La consulta exige nivel 1 y el cierre nivel 2 de
 `PERSONAL_PLANTA/CONTROL_VISITANTES`, con las excepciones administrativas vigentes.
 
-La actualización condicional a pendiente es atómica. Un reintento devuelve el
-primer cierre guardado, sin sustituir fecha ni operador. Responde 404 si no existe
+La actualización condicional a pendiente es atómica e incluye la firma de salida
+y su autorización en el mismo UPDATE que las fechas y el operador. Un reintento
+de una visita cerrada devuelve el primer cierre guardado antes de revalidar la
+fecha o firma, sin sustituirlas ni reemplazar al operador. Responde 404 si no existe
 la visita, 409 si es un histórico sin seguimiento y 400 por fecha inválida.
 Las restricciones SQL exigen metadatos completos para `SALIO`, coherencia entre
 fechas y ausencia de metadatos de salida en los otros estados. El operador se
 conserva como instantánea, sin FK a una cuenta que podría cambiar o eliminarse.
+Las nuevas V140 histórica y V004 consolidada añaden exclusivamente las cinco
+columnas de firma de salida. Su CHECK exige todos los metadatos de firma o su
+ausencia completa, `SALIO` cuando hay imagen y aceptación igual al instante del
+cierre. No modifican firmas, autorizaciones ni cierres anteriores. Cada base
+ejecuta únicamente el incremento de su línea Flyway; estas migraciones requieren
+aplicación y admisión por el procedimiento de despliegue autorizado.
 
 El listado incluye estado, salida informada, registro del cierre y operador,
 sin cargar la firma ni los textos de autorización. Ordena antes de paginar:
@@ -177,3 +210,38 @@ No se ejecutaron suites automatizadas ni se aplicó V138 a una base de datos.
 Las comprobaciones con API simulada acreditan la interfaz; no sustituyen la
 validación ejecutada de Flyway/JPA, permisos HTTP o concurrencia en PostgreSQL.
 No se publicó esta iteración en staging ni se modificó Gaphor.
+
+### Firma al confirmar la salida (14 de diciembre de 2026)
+
+La captura se traslada al cierre: los ingresos nuevos rechazan imágenes, mientras
+las firmas de ingreso existentes siguen consultables por su endpoint anterior.
+El cierre conserva compatibilidad con solicitudes sin firma y añade evidencia
+de salida independiente, autorización versionada y consulta autenticada.
+
+- `.\gradlew.bat build -x test` con Java 21: correcto, sin ejecutar pruebas.
+- `.\gradlew.bat compileTestJava` con Java 21: correcto, sin ejecutar pruebas.
+- `bun run lint` y `bun run vite build`: correctos; Vite conserva el aviso de
+  tamaño de chunks. Se mantiene intacto el canvas compartido con Permisos.
+- `git diff --check`: correcto.
+- V140 y V004 contienen el mismo SQL; no se modificaron migraciones anteriores.
+- Revisión estática independiente del contrato, permisos, preservación de
+  históricos, cierre atómico, reintentos y restricciones SQL: sin bloqueantes.
+- Revisión en navegador de los componentes reales con API local simulada y
+  datos ficticios: ingreso sin firma, cierre con y sin firma, autorización,
+  dibujo y limpieza, cancelación sin envío, bloqueo de doble clic, conservación
+  de fecha y dibujo tras error y reintento, cierre sin firma cuando falla el
+  aviso, consulta diferenciada de imágenes históricas y de salida, controles
+  visuales por nivel y adaptación a 390 px. Sin errores de ejecución del navegador.
+- Se comprobó la actualización explícita de autorización tras un 400: conserva
+  fecha/hora, informa y borra el dibujo y la aceptación anteriores y exige
+  aceptar el aviso nuevo antes de volver a firmar.
+- Los dos fixtures de integración con escaneo JPA completo incluyen V140;
+  el de MPS también incorpora sus prerrequisitos V138/V139 antes ausentes.
+  No se cambiaron aserciones ni se ejecutaron las suites.
+
+No se aplicaron migraciones ni se inició Spring; tampoco se efectuaron
+despliegues. La vista local simulada y sus archivos temporales se retiraron tras la revisión. El
+ensayo de Flyway/Hibernate, los permisos HTTP y los cierres concurrentes en
+PostgreSQL siguen pendientes de una verificación autorizada. La compilación y
+la revisión con API simulada no sustituyen esa evidencia. No se modificó Gaphor;
+el modelo local no contiene un diagrama específico de visitantes aplicable.

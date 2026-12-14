@@ -44,7 +44,11 @@ public class VisitantePublicResource {
     }
 
     @ExceptionHandler(ResponseStatusException.class)
-    public ResponseEntity<ErrorResponse> registroNoHabilitado() {
+    public ResponseEntity<ErrorResponse> registroNoHabilitado(ResponseStatusException error) {
+        if (error.getStatusCode().value() == 400) {
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+                    .body(new ErrorResponse("Solicitud invalida", error.getReason()));
+        }
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
                 .body(new ErrorResponse("Registro no disponible", "El registro está temporalmente fuera de servicio. Diríjase a recepción."));
     }

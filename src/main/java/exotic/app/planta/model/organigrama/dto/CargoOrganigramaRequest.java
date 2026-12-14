@@ -1,5 +1,6 @@
 package exotic.app.planta.model.organigrama.dto;
 
+import exotic.app.planta.model.organigrama.Cargo.PoliticaOcupacion;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -27,6 +28,8 @@ public class CargoOrganigramaRequest {
 
     @Size(max = 120)
     private String usuario;
+
+    private PoliticaOcupacion politicaOcupacion;
 
     private double posicionX;
 

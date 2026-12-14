@@ -45,6 +45,7 @@ public interface RegistroHoraExtraRepo extends JpaRepository<RegistroHoraExtra, 
             JOIN FETCH r.integrante i
             JOIN FETCH r.registradoPor rp
             LEFT JOIN FETCH r.aprobadoPor ap
+            LEFT JOIN FETCH i.cargoOrganigrama co
             WHERE r.fecha >= :fechaDesde
               AND r.fecha <= :fechaHasta
               AND (:integranteId IS NULL OR i.id = :integranteId)
@@ -52,7 +53,7 @@ public interface RegistroHoraExtraRepo extends JpaRepository<RegistroHoraExtra, 
               AND (
                     :cargo IS NULL
                     OR :cargo = ''
-                    OR LOWER(i.cargo) LIKE LOWER(CONCAT('%', :cargo, '%'))
+                    OR LOWER(COALESCE(co.tituloCargo, i.cargo)) LIKE LOWER(CONCAT('%', :cargo, '%'))
                   )
             ORDER BY r.fecha ASC, r.horaInicio ASC, r.id ASC
             """)

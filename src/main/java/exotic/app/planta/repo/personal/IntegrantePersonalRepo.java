@@ -4,6 +4,7 @@ import exotic.app.planta.model.organizacion.personal.IntegrantePersonal;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -15,7 +16,12 @@ import org.springframework.data.jpa.repository.Lock;
 /**
  * Repository for IntegrantePersonal entity
  */
-public interface IntegrantePersonalRepo extends JpaRepository<IntegrantePersonal, Long> {
+public interface IntegrantePersonalRepo extends JpaRepository<IntegrantePersonal, Long>, JpaSpecificationExecutor<IntegrantePersonal> {
+
+    long countByCargoOrganigrama_IdCargo(String cargoId);
+
+    @Query("select i.cargoOrganigrama.idCargo, count(i) from IntegrantePersonal i where i.cargoOrganigrama is not null group by i.cargoOrganigrama.idCargo")
+    List<Object[]> contarOcupantesPorCargo();
 
     List<IntegrantePersonal> findByUsuarioId(Long usuarioId);
 

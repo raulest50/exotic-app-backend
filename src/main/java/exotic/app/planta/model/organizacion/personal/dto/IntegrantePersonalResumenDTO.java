@@ -13,6 +13,7 @@ public class IntegrantePersonalResumenDTO {
     private String nombres;
     private String apellidos;
     private String cargo;
+    private String cargoOrganigramaId;
     private IntegrantePersonal.Departamento departamento;
     private String centroDeCosto;
     private String centroDeProduccion;
@@ -28,7 +29,8 @@ public class IntegrantePersonalResumenDTO {
                 .id(integrante.getId())
                 .nombres(integrante.getNombres())
                 .apellidos(integrante.getApellidos())
-                .cargo(integrante.getCargo())
+                .cargo(integrante.getCargoVigente())
+                .cargoOrganigramaId(integrante.getCargoOrganigrama() == null ? null : integrante.getCargoOrganigrama().getIdCargo())
                 .departamento(integrante.getDepartamento())
                 .centroDeCosto(integrante.getCentroDeCosto())
                 .centroDeProduccion(integrante.getCentroDeProduccion())

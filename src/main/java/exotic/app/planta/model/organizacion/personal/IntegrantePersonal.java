@@ -3,6 +3,7 @@ package exotic.app.planta.model.organizacion.personal;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import exotic.app.planta.model.users.User;
+import exotic.app.planta.model.organigrama.Cargo;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -58,6 +59,20 @@ public class IntegrantePersonal {
     private String banco;
 
     private String cargo;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "cargo_organigrama_id")
+    @JsonIgnore
+    private Cargo cargoOrganigrama;
+
+    @Column(name = "version_asignacion_cargo", nullable = false)
+    private long versionAsignacionCargo;
+
+    /** El texto libre se conserva solo para trabajadores todavía no asociados. */
+    @Transient
+    public String getCargoVigente() {
+        return cargoOrganigrama == null ? cargo : cargoOrganigrama.getTituloCargo();
+    }
 
     private Departamento departamento;
 

@@ -15,12 +15,14 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
-/** Bounded, instance-local protection for the anonymous registration endpoint. */
+/** Limita cuerpos con firmas; la cuota por instancia corresponde solo al registro anonimo. */
 public class VisitantePublicRequestFilter extends OncePerRequestFilter {
     private static final int MAX_BODY_BYTES = 192 * 1024;
     private static final int MAX_REQUESTS_PER_MINUTE = 120;
     private static final long WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
+    private static final Pattern SALIDA_PATH = Pattern.compile("/gestion-humana/visitantes/[^/]+/salida");
     private long windowStart = System.nanoTime();
     private int requests;
 
@@ -35,14 +37,15 @@ public class VisitantePublicRequestFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !isPublicRegistration(request);
+        return !isPublicRegistration(request)
+                && !("PATCH".equals(request.getMethod()) && SALIDA_PATH.matcher(request.getServletPath()).matches());
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         response.setHeader("Cache-Control", "no-store");
-        long retryAfter = retryAfterSeconds();
+        long retryAfter = isPublicRegistration(request) ? retryAfterSeconds() : 0;
         if (retryAfter > 0) {
             response.setHeader("Retry-After", Long.toString(retryAfter));
             reject(response, 429, "Espere un minuto antes de intentar nuevamente.");

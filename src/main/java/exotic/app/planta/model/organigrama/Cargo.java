@@ -27,13 +27,20 @@ public class Cargo {
 
     private String urlDocManualFunciones;
 
+    /** Cuenta responsable de este cargo; no representa a todos sus ocupantes. */
     @OneToOne
     private User usuario;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "politica_ocupacion", nullable = false, length = 8)
+    private PoliticaOcupacion politicaOcupacion = PoliticaOcupacion.VARIAS;
 
     // datos de Node XyFLow/React
     private double posicionX;          // Posición X en el diagrama
     private double posicionY;          // Posición Y en el diagrama
     private int nivel;              // Nivel jerárquico
     private String jefeInmediato;     // ID Nodo al que reporta
+
+    public enum PoliticaOcupacion { UNA, VARIAS }
 
 }

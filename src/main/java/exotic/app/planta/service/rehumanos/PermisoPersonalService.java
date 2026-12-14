@@ -241,7 +241,7 @@ public class PermisoPersonalService {
         // require another explicit save and review; never substitute identities during the signing operation.
         User jefeActual = jefeActual(empleado);
         if (!Objects.equals(s.getEmpleadoNombre(), nombre(empleado))
-                || !Objects.equals(s.getEmpleadoCargo(), texto(empleado.getCargo(), 255, false, "el cargo"))
+                || !Objects.equals(s.getEmpleadoCargo(), texto(empleado.getCargoVigente(), 255, false, "el cargo"))
                 || !Objects.equals(s.getJefe() == null ? null : s.getJefe().getId(), jefeActual == null ? null : jefeActual.getId())
                 || !Objects.equals(s.getJefeNombre(), jefeActual == null ? null : nombre(jefeActual))
                 || !Objects.equals(s.getJefeUsername(), jefeActual == null ? null : jefeActual.getUsername()))
@@ -383,7 +383,7 @@ public class PermisoPersonalService {
 
     private void refrescarIdentidad(SolicitudPermisoPersonal s, IntegrantePersonal empleado) {
         s.setEmpleadoNombre(nombre(empleado));
-        s.setEmpleadoCargo(texto(empleado.getCargo(), 255, false, "el cargo"));
+        s.setEmpleadoCargo(texto(empleado.getCargoVigente(), 255, false, "el cargo"));
         User jefe = jefeActual(empleado);
         if (jefe != null && jefe.getId().equals(s.getSolicitante().getId())) jefe = null;
         s.setJefe(jefe);
@@ -404,6 +404,13 @@ public class PermisoPersonalService {
     }
 
     private User jefeOrganigrama(IntegrantePersonal empleado) {
+        // La ocupación del trabajador y la cuenta responsable del cargo superior son conceptos independientes.
+        Cargo asignado = empleado.getCargoOrganigrama();
+        if (asignado != null) {
+            return asignado.getJefeInmediato() == null ? null
+                    : cargos.findById(asignado.getJefeInmediato()).map(Cargo::getUsuario).orElse(null);
+        }
+        // Compatibilidad únicamente para trabajadores aún sin vínculo estructurado; nunca por título.
         if (empleado.getUsuario() == null) return null;
         List<Cargo> propios = cargos.findAll().stream().filter(c -> c.getUsuario() != null
                 && c.getUsuario().getId().equals(empleado.getUsuario().getId())).toList();
@@ -652,7 +659,7 @@ public class PermisoPersonalService {
     }
 
     private static Empleado empleadoDto(IntegrantePersonal e) {
-        return new Empleado(e.getId(), nombre(e), e.getCargo(), e.getDepartamento() == null ? null : e.getDepartamento().name(), e.getUsuario() == null ? null : e.getUsuario().getId());
+        return new Empleado(e.getId(), nombre(e), e.getCargoVigente(), e.getDepartamento() == null ? null : e.getDepartamento().name(), e.getUsuario() == null ? null : e.getUsuario().getId());
     }
     private static Usuario usuarioDto(User u) { return u == null ? null : new Usuario(u.getId(), u.getUsername(), nombre(u)); }
     private static String nombre(User u) { return u.getNombreCompleto() == null || u.getNombreCompleto().isBlank() ? u.getUsername() : u.getNombreCompleto().trim(); }

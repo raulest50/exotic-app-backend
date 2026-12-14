@@ -371,7 +371,7 @@ public class PersonalBiService {
             row.createCell(c++).setCellValue(registro.getId());
             row.createCell(c++).setCellValue(registro.getIntegrante().getId());
             row.createCell(c++).setCellValue(integranteNombre(registro));
-            row.createCell(c++).setCellValue(registro.getIntegrante().getCargo() != null ? registro.getIntegrante().getCargo() : "");
+            row.createCell(c++).setCellValue(registro.getIntegrante().getCargoVigente() != null ? registro.getIntegrante().getCargoVigente() : "");
             row.createCell(c++).setCellValue(registro.getIntegrante().getDepartamento() != null ? registro.getIntegrante().getDepartamento().name() : "");
             row.createCell(c++).setCellValue(registro.getFecha().toString());
             row.createCell(c++).setCellValue(registro.getHoraInicio().toString());

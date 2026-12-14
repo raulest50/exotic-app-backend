@@ -13,6 +13,7 @@ import exotic.app.planta.model.organigrama.dto.RelacionOrganigramaResponse;
 import exotic.app.planta.model.users.User;
 import exotic.app.planta.repo.organigrama.CargoOrganigramaRepo;
 import exotic.app.planta.repo.organigrama.OrganigramaEstadoRepo;
+import exotic.app.planta.repo.personal.IntegrantePersonalRepo;
 import exotic.app.planta.repo.usuarios.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -49,6 +50,7 @@ public class CargoOrganigramaService {
     private final OrganigramaEstadoRepo organigramaEstadoRepo;
     private final UserRepository userRepository;
     private final StorageProperties storageProperties;
+    private final IntegrantePersonalRepo integrantes;
 
     @Transactional(readOnly = true)
     public OrganigramaSnapshotResponse getSnapshot() {
@@ -80,6 +82,22 @@ public class CargoOrganigramaService {
         Map<String, Cargo> existentes = cargoOrganigramaRepo.findAll().stream()
                 .collect(Collectors.toMap(Cargo::getIdCargo, Function.identity()));
 
+        Map<String, Long> ocupantes = contarOcupantes();
+        for (Cargo cargo : existentes.values()) {
+            if (!graph.cargosById().containsKey(cargo.getIdCargo()) && ocupantes.getOrDefault(cargo.getIdCargo(), 0L) > 0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "No puede eliminar un cargo ocupado. Reasigne o retire primero sus trabajadores: " + cargo.getTituloCargo());
+        }
+        for (CargoOrganigramaRequest cargoRequest : request.getCargos()) {
+            String id = cargoRequest.getIdCargo().trim();
+            Cargo anterior = existentes.get(id);
+            Cargo.PoliticaOcupacion politica = cargoRequest.getPoliticaOcupacion() != null ? cargoRequest.getPoliticaOcupacion()
+                    : anterior == null ? Cargo.PoliticaOcupacion.VARIAS : anterior.getPoliticaOcupacion();
+            if (politica == Cargo.PoliticaOcupacion.UNA && ocupantes.getOrDefault(id, 0L) > 1)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "El cargo tiene varios ocupantes. Reasigne o retire los excedentes antes de limitarlo a uno: " + cargoRequest.getTituloCargo());
+        }
+
         // Libera primero la asociación @OneToOne para permitir intercambiar usuarios
         // entre cargos dentro de la misma transacción.
         existentes.values().forEach(cargo -> cargo.setUsuario(null));
@@ -103,6 +121,7 @@ public class CargoOrganigramaService {
             cargo.setTituloCargo(cargoRequest.getTituloCargo().trim());
             cargo.setDescripcionCargo(cargoRequest.getDescripcionCargo().trim());
             cargo.setDepartamento(cargoRequest.getDepartamento().trim());
+            if (cargoRequest.getPoliticaOcupacion() != null) cargo.setPoliticaOcupacion(cargoRequest.getPoliticaOcupacion());
             cargo.setPosicionX(cargoRequest.getPosicionX());
             cargo.setPosicionY(cargoRequest.getPosicionY());
             cargo.setNivel(cargoRequest.getNivel());
@@ -145,7 +164,7 @@ public class CargoOrganigramaService {
         Path destination = cargoFolder.resolve("manual_funciones.pdf");
         Files.copy(file.getInputStream(), destination, StandardCopyOption.REPLACE_EXISTING);
         cargo.setUrlDocManualFunciones(destination.toString());
-        return CargoOrganigramaResponse.fromEntity(cargoOrganigramaRepo.save(cargo));
+        return cargoResponse(cargoOrganigramaRepo.save(cargo));
     }
 
     @Transactional
@@ -153,14 +172,14 @@ public class CargoOrganigramaService {
         Cargo cargo = getCargoForUpdate(cargoId);
         String normalizedUrl = validateHttpUrl(url);
         cargo.setUrlDocManualFunciones(normalizedUrl);
-        return CargoOrganigramaResponse.fromEntity(cargoOrganigramaRepo.save(cargo));
+        return cargoResponse(cargoOrganigramaRepo.save(cargo));
     }
 
     @Transactional
     public CargoOrganigramaResponse clearManualFunciones(String cargoId) {
         Cargo cargo = getCargoForUpdate(cargoId);
         cargo.setUrlDocManualFunciones(null);
-        return CargoOrganigramaResponse.fromEntity(cargoOrganigramaRepo.save(cargo));
+        return cargoResponse(cargoOrganigramaRepo.save(cargo));
     }
 
     @Transactional(readOnly = true)
@@ -284,8 +303,9 @@ public class CargoOrganigramaService {
                 .toList();
         Set<String> ids = sorted.stream().map(Cargo::getIdCargo).collect(Collectors.toSet());
 
+        Map<String, Long> ocupantes = contarOcupantes();
         List<CargoOrganigramaResponse> cargoResponses = sorted.stream()
-                .map(CargoOrganigramaResponse::fromEntity)
+                .map(cargo -> CargoOrganigramaResponse.fromEntity(cargo, ocupantes.getOrDefault(cargo.getIdCargo(), 0L)))
                 .toList();
         List<RelacionOrganigramaResponse> relaciones = sorted.stream()
                 .filter(cargo -> trimToNull(cargo.getJefeInmediato()) != null)
@@ -303,6 +323,16 @@ public class CargoOrganigramaService {
                 cargoResponses,
                 relaciones
         );
+    }
+
+    private Map<String, Long> contarOcupantes() {
+        Map<String, Long> conteos = new HashMap<>();
+        integrantes.contarOcupantesPorCargo().forEach(row -> conteos.put((String) row[0], ((Number) row[1]).longValue()));
+        return conteos;
+    }
+
+    private CargoOrganigramaResponse cargoResponse(Cargo cargo) {
+        return CargoOrganigramaResponse.fromEntity(cargo, integrantes.countByCargoOrganigrama_IdCargo(cargo.getIdCargo()));
     }
 
     private OrganigramaEstado getEstado() {

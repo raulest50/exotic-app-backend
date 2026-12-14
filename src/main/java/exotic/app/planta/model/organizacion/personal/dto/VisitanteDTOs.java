@@ -9,6 +9,7 @@ import exotic.app.planta.model.organizacion.personal.RegistroVisitante.Motivo;
 import exotic.app.planta.model.organizacion.personal.RegistroVisitante.TipoIngreso;
 
 import java.time.Instant;
+import java.util.Set;
 
 public final class VisitanteDTOs {
     private VisitanteDTOs() {
@@ -70,14 +71,23 @@ public final class VisitanteDTOs {
         }
     }
 
-    public record RegistrarSalidaRequest(String fechaSalida) {
+    public record AvisoFirmaSalida(String version, String autorizacionFirma) { }
+
+    public record RegistrarSalidaRequest(String fechaSalida, Boolean autorizaFirmaSalida,
+                                         String firmaSalidaBase64, String firmaSalidaVersion) {
         @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
         public static RegistrarSalidaRequest fromJson(JsonNode payload) {
-            if (payload == null || !payload.isObject() || payload.size() != 1
+            if (payload == null || !payload.isObject()
                     || !payload.has("fechaSalida") || !payload.get("fechaSalida").isTextual()) {
-                throw new IllegalArgumentException("El cuerpo debe contener solo fechaSalida como texto ISO 8601 con offset.");
+                throw new IllegalArgumentException("La fecha de salida debe ser texto ISO 8601 con offset.");
             }
-            return new RegistrarSalidaRequest(payload.get("fechaSalida").textValue());
+            Set<String> campos = Set.of("fechaSalida", "autorizaFirmaSalida", "firmaSalidaBase64", "firmaSalidaVersion");
+            payload.fieldNames().forEachRemaining(campo -> {
+                if (!campos.contains(campo)) throw new IllegalArgumentException("Campo de salida no permitido.");
+            });
+            return new RegistrarSalidaRequest(payload.get("fechaSalida").textValue(),
+                    booleano(payload.get("autorizaFirmaSalida")), texto(payload.get("firmaSalidaBase64")),
+                    texto(payload.get("firmaSalidaVersion")));
         }
     }
 
@@ -86,7 +96,7 @@ public final class VisitanteDTOs {
                            String cargoEmpresa, TipoIngreso tipoIngreso, String areaPersonaVisita,
                            boolean firmaRegistrada, Estado estado, Instant fechaSalida,
                            Instant salidaRegistradaEn, Long salidaRegistradaPorId,
-                           String salidaRegistradaPorUsername) { }
+                           String salidaRegistradaPorUsername, boolean firmaSalidaRegistrada) { }
 
     private static Boolean booleano(JsonNode valor) {
         if (valor == null || valor.isNull()) return null;
