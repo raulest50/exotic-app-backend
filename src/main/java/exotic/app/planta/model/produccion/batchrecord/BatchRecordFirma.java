@@ -91,7 +91,7 @@ public class BatchRecordFirma {
     @Column(name = "nombre_firmante", nullable = false, updatable = false, length = 200)
     private String nombreFirmante;
 
-    @Column(name = "cedula_firmante", nullable = false, updatable = false, length = 30)
+    @Column(name = "cedula_firmante", nullable = false, updatable = false, length = 60)
     private String cedulaFirmante;
 
     /** Cargo o autoridad que habilitó al usuario para esta firma. */
@@ -176,7 +176,7 @@ public class BatchRecordFirma {
                 : firmante.getUsername();
         if (!usernameFirmante.equals(firmante.getUsername())
                 || !nombreFirmante.equals(nombreEsperado)
-                || !cedulaFirmante.equals(Long.toString(firmante.getCedula()))) {
+                || !cedulaFirmante.equals(firmante.getDocumentoIdentificacion())) {
             throw new IllegalStateException("El snapshot de identidad no corresponde al usuario firmante.");
         }
     }

@@ -1,6 +1,8 @@
 package exotic.app.planta.model.organizacion.personal.dto;
 
 import exotic.app.planta.model.organizacion.personal.IntegrantePersonal;
+import exotic.app.planta.model.commons.TipoIdentificacion;
+import exotic.app.planta.dto.IdentificacionCambioDTOs.Propagacion;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -12,6 +14,9 @@ import java.time.LocalDate;
 @AllArgsConstructor
 public class IntegrantePersonalRequestDTO {
     private Long id;
+    private TipoIdentificacion tipoIdentificacion;
+    private String numeroIdentificacion;
+    private Propagacion confirmacionIdentificacion;
     private String nombres;
     private String apellidos;
     private String celular;

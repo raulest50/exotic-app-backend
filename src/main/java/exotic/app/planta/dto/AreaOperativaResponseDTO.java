@@ -36,7 +36,8 @@ public class AreaOperativaResponseDTO {
     @Builder
     public static class ResponsableAreaDTO {
         private Long id;
-        private Long cedula;
+        private exotic.app.planta.model.commons.TipoIdentificacion tipoIdentificacion;
+        private String numeroIdentificacion;
         private String username;
         private String nombreCompleto;
     }

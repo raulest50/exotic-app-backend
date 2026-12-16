@@ -6,6 +6,7 @@ import com.itextpdf.text.pdf.PdfReader;
 import exotic.app.planta.config.AppTime;
 import exotic.app.planta.model.organigrama.Cargo;
 import exotic.app.planta.model.organizacion.personal.IntegrantePersonal;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService;
 import exotic.app.planta.model.organizacion.personal.dto.PermisoPersonalDTOs.*;
 import exotic.app.planta.model.organizacion.personal.permiso.*;
 import exotic.app.planta.model.users.ModuloSistema;
@@ -61,6 +62,7 @@ public class PermisoPersonalService {
     private final CargoOrganigramaRepo cargos;
     private final FirmaVisualUsuarioService firmaVisual;
     private final EntityManager entityManager;
+    private final IdentificacionVinculadaService identificacion;
 
     @Transactional(readOnly = true)
     public Contexto contexto(User actor) {
@@ -102,21 +104,21 @@ public class PermisoPersonalService {
         requireNivel(actor, "APROBACIONES", 4);
         if (request == null) throw invalido("Debe indicar la configuración.");
         String motivo = texto(request.motivo(), 1500, true, "el motivo del cambio");
-        IntegrantePersonal empleado = empleados.findByIdForUpdate(empleadoId)
-                .orElseThrow(() -> noEncontrado("Trabajador no encontrado."));
+        var vinculo = identificacion.bloquearVinculo(empleadoId, request.usuarioId());
+        IntegrantePersonal empleado = vinculo.integrante();
         ConfiguracionPermisoPersonal config = configuraciones.findById(empleadoId).orElse(null);
         Long versionActual = config == null ? null : config.getVersion();
         if (!Objects.equals(versionActual, request.version())) throw conflicto("La configuración cambió. Recargue antes de guardar.");
         Long anteriorUsuario = empleado.getUsuario() == null ? null : empleado.getUsuario().getId();
         Long anteriorJefe = config == null || config.getJefe() == null ? null : config.getJefe().getId();
-        User vinculado = null;
+        User vinculado = vinculo.usuarioNuevo();
         if (request.usuarioId() != null) {
-            // Lock the target account: two administrators cannot assign it to different workers concurrently.
-            vinculado = usuarios.findByIdForUpdate(request.usuarioId()).orElseThrow(() -> invalido("La cuenta no existe."));
             if (vinculado.getEstado() != 1) throw invalido("La cuenta vinculada debe estar activa.");
             if (empleado.getEstado() != IntegrantePersonal.Estado.ACTIVO) throw invalido("Solo se puede vincular un trabajador activo.");
-            boolean duplicado = empleados.findByUsuarioId(vinculado.getId()).stream().anyMatch(e -> e.getId() != empleadoId);
-            if (duplicado) throw conflicto("La cuenta ya está vinculada a otro trabajador. Corrija ese vínculo primero.");
+            if (!Objects.equals(anteriorUsuario, request.usuarioId())) {
+                boolean duplicado = empleados.findByUsuarioId(vinculado.getId()).stream().anyMatch(e -> e.getId() != empleadoId);
+                if (duplicado) throw conflicto("La cuenta ya está vinculada a otro trabajador. Corrija ese vínculo primero.");
+            }
         }
         User jefe = request.jefeUsuarioId() == null ? null : usuarios.findById(request.jefeUsuarioId())
                 .orElseThrow(() -> invalido("El jefe no existe."));
@@ -186,7 +188,7 @@ public class PermisoPersonalService {
         if (hasta != null) condiciones.add(cb.lessThanOrEqualTo(root.get("fechaDesde"), hasta));
         if (busqueda != null) condiciones.add(cb.or(
                 cb.like(cb.lower(root.get("empleadoNombre")), "%" + busqueda.toLowerCase(Locale.ROOT) + "%"),
-                cb.like(root.get("empleado").get("id").as(String.class), "%" + busqueda + "%")));
+                cb.like(cb.lower(root.get("empleado").get("numeroIdentificacion")), "%" + busqueda.toLowerCase(Locale.ROOT) + "%")));
         return cb.and(condiciones.toArray(Predicate[]::new));
     }
 
@@ -494,6 +496,7 @@ public class PermisoPersonalService {
     }
 
     private void firmar(SolicitudPermisoPersonal s, User actor, String rol, Boolean confirmacion, String imagen, Long vigenteId) {
+        if (actor.getDocumentoIdentificacion() == null) throw invalido("Complete el tipo y número de identificación de la cuenta antes de firmar.");
         if (!Boolean.TRUE.equals(confirmacion)) throw invalido("Debe confirmar expresamente que firma la versión mostrada.");
         boolean hayImagen = imagen != null && !imagen.isBlank();
         if (hayImagen == (vigenteId != null)) throw invalido("Seleccione una única firma: imagen propia o firma visual vigente.");
@@ -513,7 +516,7 @@ public class PermisoPersonalService {
         }
         FirmaPermisoPersonal firma = new FirmaPermisoPersonal();
         firma.setSolicitud(s); firma.setFirmante(actor); firma.setRol(rol);
-        firma.setUsername(actor.getUsername()); firma.setNombre(nombre(actor)); firma.setCedula(Long.toString(actor.getCedula()));
+        firma.setUsername(actor.getUsername()); firma.setNombre(nombre(actor)); firma.setCedula(actor.getDocumentoIdentificacion());
         firma.setFirmadoEn(AppTime.now()); firma.setHashContenido(s.getHashContenido());
         firma.setContenido(bytes); firma.setSha256(sha256(bytes)); firma.setFirmaVisualVersionId(vigenteId);
         firmas.saveAndFlush(firma);
@@ -645,8 +648,10 @@ public class PermisoPersonalService {
 
     private Detalle detalleDto(SolicitudPermisoPersonal s, User actor) {
         boolean propia = esPropia(s, actor) && nivel(actor, "PERMISOS") >= 1, borrador = s.getEstado() == Estado.BORRADOR;
-        Empleado empleado = new Empleado(s.getEmpleado().getId(), s.getEmpleadoNombre(), s.getEmpleadoCargo(), s.getProceso(), s.getSolicitante().getId());
-        Usuario jefe = s.getJefe() == null ? null : new Usuario(s.getJefe().getId(), s.getJefeUsername(), s.getJefeNombre());
+        Empleado empleado = new Empleado(s.getEmpleado().getId(), s.getEmpleadoNombre(), s.getEmpleadoCargo(), s.getProceso(),
+                s.getSolicitante().getId(), s.getEmpleado().getTipoIdentificacion(), s.getEmpleado().getNumeroIdentificacion());
+        Usuario jefe = s.getJefe() == null ? null : new Usuario(s.getJefe().getId(), s.getJefeUsername(), s.getJefeNombre(),
+                s.getJefe().getTipoIdentificacion(), s.getJefe().getNumeroIdentificacion());
         Soporte soporte = s.getSoporteContenido() == null ? null : new Soporte(s.getSoporteNombre(), s.getSoporteContentType(), s.getSoporteContenido().length, s.getSoporteSha256());
         List<Firma> evidencia = firmas.findBySolicitudIdOrderByIdAsc(s.getId()).stream().map(f -> new Firma(f.getRol(), f.getFirmante().getId(),
                 f.getUsername(), f.getNombre(), f.getCedula(), f.getFirmadoEn(), f.getHashContenido(), f.getSha256(), Base64.getEncoder().encodeToString(f.getContenido()))).toList();
@@ -659,9 +664,10 @@ public class PermisoPersonalService {
     }
 
     private static Empleado empleadoDto(IntegrantePersonal e) {
-        return new Empleado(e.getId(), nombre(e), e.getCargoVigente(), e.getDepartamento() == null ? null : e.getDepartamento().name(), e.getUsuario() == null ? null : e.getUsuario().getId());
+        return new Empleado(e.getId(), nombre(e), e.getCargoVigente(), e.getDepartamento() == null ? null : e.getDepartamento().name(),
+                e.getUsuario() == null ? null : e.getUsuario().getId(), e.getTipoIdentificacion(), e.getNumeroIdentificacion());
     }
-    private static Usuario usuarioDto(User u) { return u == null ? null : new Usuario(u.getId(), u.getUsername(), nombre(u)); }
+    private static Usuario usuarioDto(User u) { return u == null ? null : new Usuario(u.getId(), u.getUsername(), nombre(u), u.getTipoIdentificacion(), u.getNumeroIdentificacion()); }
     private static String nombre(User u) { return u.getNombreCompleto() == null || u.getNombreCompleto().isBlank() ? u.getUsername() : u.getNombreCompleto().trim(); }
     private static String nombre(IntegrantePersonal e) { return (e.getNombres() + " " + e.getApellidos()).trim(); }
     private static String folio(SolicitudPermisoPersonal s) { return folio(s.getId()); }

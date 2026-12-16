@@ -7,14 +7,20 @@ import exotic.app.planta.model.organizacion.personal.dto.IntegrantePersonalReque
 import exotic.app.planta.model.organizacion.personal.dto.IntegrantePersonalResumenDTO;
 import exotic.app.planta.repo.personal.DocTranDePersonalRepo;
 import exotic.app.planta.repo.personal.IntegrantePersonalRepo;
-import jakarta.persistence.EntityNotFoundException;
+import exotic.app.planta.model.users.User;
+import exotic.app.planta.model.commons.IdentificacionCambioEvento.Origen;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService.ConflictoIdentificacion;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -34,30 +40,28 @@ public class IntegrantePersonalService {
 
     private final IntegrantePersonalRepo integrantePersonalRepo;
     private final DocTranDePersonalRepo docTranDePersonalRepo;
+    private final IdentificacionVinculadaService identificacion;
 
     /**
      * Save a new IntegrantePersonal entity
      *
      * @param request The IntegrantePersonal data to save
-     * @param usuarioResponsable The username of the user who is creating the record
+     * @param actor The authenticated actor who is creating the record
      * @return The saved IntegrantePersonal entity
      */
     @Transactional
     public IntegrantePersonalDetalleDTO saveIntegrantePersonal(
             IntegrantePersonalRequestDTO request,
-            String usuarioResponsable
+            User actor
     ) {
         validateRequest(request, true);
-        if (integrantePersonalRepo.existsById(request.getId())) {
-            throw new IllegalArgumentException("Ya existe un Integrante de Personal con el ID " + request.getId());
-        }
+        validateDocumentUniqueness(request, null);
 
         IntegrantePersonal integrantePersonal = new IntegrantePersonal();
-        integrantePersonal.setId(request.getId());
         applyRequest(integrantePersonal, request, true);
-        IntegrantePersonal savedIntegrante = integrantePersonalRepo.save(integrantePersonal);
+        IntegrantePersonal savedIntegrante = saveWithDocumentConstraint(integrantePersonal);
 
-        DocTranDePersonal documento = DocTranDePersonal.crearDocumentoIngreso(savedIntegrante, usuarioResponsable);
+        DocTranDePersonal documento = DocTranDePersonal.crearDocumentoIngreso(savedIntegrante, actor.getUsername());
         docTranDePersonalRepo.save(documento);
         return IntegrantePersonalDetalleDTO.fromEntity(savedIntegrante, documento.getFechaHora());
     }
@@ -120,14 +124,17 @@ public class IntegrantePersonalService {
     public IntegrantePersonalDetalleDTO updateIntegrantePersonal(
             Long id,
             IntegrantePersonalRequestDTO request,
-            String usuarioResponsable
+            User actor
     ) {
         validateRequest(request, false);
+        identificacion.requireSource(actor, Origen.PERSONAL);
         if (request.getId() != null && !Objects.equals(request.getId(), id)) {
-            throw new IllegalArgumentException("La cédula del cuerpo no coincide con la cédula de la ruta.");
+            throw new IllegalArgumentException("La clave interna del cuerpo no coincide con la clave interna de la ruta.");
         }
-        IntegrantePersonal integrante = integrantePersonalRepo.findByIdForUpdate(id)
-                .orElseThrow(() -> new EntityNotFoundException("Integrante de personal no encontrado: " + id));
+        var estado = identificacion.bloquearPersonal(id);
+        IntegrantePersonal integrante = estado.integrante();
+        identificacion.actualizar(estado, IdentificacionVinculadaService.normalizar(request.getTipoIdentificacion(), request.getNumeroIdentificacion()),
+                request.getConfirmacionIdentificacion(), actor, Origen.PERSONAL);
 
         if (integrante.getCargoOrganigrama() != null
                 && !Objects.equals(normalizeOptional(request.getCargo()), integrante.getCargoVigente())) {
@@ -144,7 +151,7 @@ public class IntegrantePersonalService {
         trackChanges(integrante, request, valoresAnteriores, valoresNuevos);
         applyRequest(integrante, request, false);
 
-        IntegrantePersonal saved = integrantePersonalRepo.save(integrante);
+        IntegrantePersonal saved = saveWithDocumentConstraint(integrante);
         if (!valoresNuevos.isEmpty()) {
             DocTranDePersonal documento = DocTranDePersonal.crearDocumentoModificacion(
                     saved,
@@ -152,7 +159,7 @@ public class IntegrantePersonalService {
                     "Actualización de datos de integrante de personal",
                     toJson(valoresAnteriores),
                     toJson(valoresNuevos),
-                    usuarioResponsable
+                    actor.getUsername()
             );
             docTranDePersonalRepo.save(documento);
         }
@@ -160,13 +167,14 @@ public class IntegrantePersonalService {
         return toDetalleDto(saved);
     }
 
-    private void validateRequest(IntegrantePersonalRequestDTO request, boolean requireId) {
+    private void validateRequest(IntegrantePersonalRequestDTO request, boolean creating) {
         if (request == null) {
             throw new IllegalArgumentException("La solicitud de integrante de personal es obligatoria.");
         }
-        if (requireId && request.getId() == null) {
-            throw new IllegalArgumentException("La cédula es obligatoria.");
+        if (creating && request.getId() != null) {
+            throw new IllegalArgumentException("La clave interna se genera automáticamente; no envíe id al registrar un integrante.");
         }
+        IdentificacionVinculadaService.normalizar(request.getTipoIdentificacion(), request.getNumeroIdentificacion());
         normalizeRequired(request.getNombres(), "Los nombres son obligatorios.");
         normalizeRequired(request.getApellidos(), "Los apellidos son obligatorios.");
         validatePhone(normalizeRequired(request.getCelular(), "El celular es obligatorio."), "El celular no es válido.");
@@ -191,6 +199,8 @@ public class IntegrantePersonalService {
     }
 
     private void applyRequest(IntegrantePersonal integrante, IntegrantePersonalRequestDTO request, boolean creating) {
+        integrante.setTipoIdentificacion(request.getTipoIdentificacion());
+        integrante.setNumeroIdentificacion(normalizeNumeroIdentificacion(request));
         integrante.setNombres(normalizeRequired(request.getNombres(), "Los nombres son obligatorios."));
         integrante.setApellidos(normalizeRequired(request.getApellidos(), "Los apellidos son obligatorios."));
         integrante.setCelular(normalizeRequired(request.getCelular(), "El celular es obligatorio."));
@@ -236,6 +246,8 @@ public class IntegrantePersonalService {
             Map<String, Object> anteriores,
             Map<String, Object> nuevos
     ) {
+        track(anteriores, nuevos, "tipoIdentificacion", current.getTipoIdentificacion(), request.getTipoIdentificacion());
+        track(anteriores, nuevos, "numeroIdentificacion", current.getNumeroIdentificacion(), normalizeNumeroIdentificacion(request));
         track(anteriores, nuevos, "nombres", current.getNombres(), normalizeOptional(request.getNombres()));
         track(anteriores, nuevos, "apellidos", current.getApellidos(), normalizeOptional(request.getApellidos()));
         track(anteriores, nuevos, "celular", current.getCelular(), normalizeOptional(request.getCelular()));
@@ -254,6 +266,38 @@ public class IntegrantePersonalService {
         track(anteriores, nuevos, "centroDeProduccion", current.getCentroDeProduccion(), normalizeOptional(request.getCentroDeProduccion()));
         track(anteriores, nuevos, "salario", current.getSalario(), request.getSalario() != null ? request.getSalario() : 0);
         track(anteriores, nuevos, "estado", current.getEstado(), request.getEstado() != null ? request.getEstado() : current.getEstado());
+    }
+
+    private String normalizeNumeroIdentificacion(IntegrantePersonalRequestDTO request) {
+        return IdentificacionVinculadaService.normalizar(request.getTipoIdentificacion(), request.getNumeroIdentificacion()).numeroIdentificacion();
+    }
+
+    private void validateDocumentUniqueness(IntegrantePersonalRequestDTO request, Long excludedId) {
+        String documento = normalizeNumeroIdentificacion(request);
+        boolean existe = excludedId == null
+                ? integrantePersonalRepo.existsByTipoIdentificacionAndNumeroIdentificacion(request.getTipoIdentificacion(), documento)
+                : integrantePersonalRepo.existsByTipoIdentificacionAndNumeroIdentificacionAndIdNot(request.getTipoIdentificacion(), documento, excludedId);
+        if (existe) throw duplicateDocument(null);
+    }
+
+    /** Flush locates concurrent document duplicates before the transactional method returns. */
+    private IntegrantePersonal saveWithDocumentConstraint(IntegrantePersonal integrante) {
+        try {
+            return integrantePersonalRepo.saveAndFlush(integrante);
+        } catch (DataIntegrityViolationException failure) {
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ConstraintViolationException violation
+                        && "uq_integrante_personal_documento".equals(violation.getConstraintName())) {
+                    throw duplicateDocument(failure);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private ResponseStatusException duplicateDocument(Throwable cause) {
+        return new ConflictoIdentificacion("IDENTIFICACION_DUPLICADA",
+                "Ya existe un integrante con ese tipo y número de identificación.", null);
     }
 
     private void track(

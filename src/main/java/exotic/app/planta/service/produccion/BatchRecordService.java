@@ -1139,7 +1139,7 @@ public class BatchRecordService {
         revision.setCreadaPor(actor);
         revision.setCreadaPorUsername(actor.getUsername());
         revision.setCreadaPorNombre(nombreUsuario(actor));
-        revision.setCreadaPorCedula(Long.toString(actor.getCedula()));
+        revision.setCreadaPorCedula(actor.getDocumentoIdentificacion());
         revision.setMotivo(normalizarTexto(motivo));
         revisionRepo.saveAndFlush(revision);
 
@@ -1570,7 +1570,7 @@ public class BatchRecordService {
         firma.setAutenticadoEn(firmadoEn);
         firma.setUsernameFirmante(actor.getUsername());
         firma.setNombreFirmante(nombreUsuario(actor));
-        firma.setCedulaFirmante(Long.toString(actor.getCedula()));
+        firma.setCedulaFirmante(actor.getDocumentoIdentificacion());
         firma.setRolFirmante(recortar(
                 textoObligatorio(rol, "El rol de la firma es obligatorio."), 120));
         firmaVisualRepo.findFirstByTitularIdAndEstadoOrderByVersionDesc(
@@ -2923,12 +2923,12 @@ public class BatchRecordService {
 
     private Map<String, Object> identidadUsuario(User user) {
         if (user == null) return Map.of();
-        return Map.of(
-                "id", user.getId(),
-                "username", user.getUsername(),
-                "nombre", nombreUsuario(user),
-                "cedula", Long.toString(user.getCedula())
-        );
+        Map<String, Object> identidad = new TreeMap<>();
+        identidad.put("id", user.getId());
+        identidad.put("username", user.getUsername());
+        identidad.put("nombre", nombreUsuario(user));
+        identidad.put("cedula", user.getDocumentoIdentificacion());
+        return identidad;
     }
 
     private String sha256(String contenido) {
@@ -3072,9 +3072,9 @@ public class BatchRecordService {
     private void validarIdentidadAuditable(User actor) {
         if (actor == null || actor.getId() == null
                 || actor.getUsername() == null || actor.getUsername().isBlank()
-                || actor.getCedula() <= 0) {
+                || actor.getDocumentoIdentificacion() == null) {
             throw new IllegalStateException(
-                    "El usuario debe tener identificador, username y cédula válidos para firmar o emitir una revisión.");
+                    "El usuario debe tener identificador, username y documento de identificación válidos para firmar o emitir una revisión.");
         }
     }
 

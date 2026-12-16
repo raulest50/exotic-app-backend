@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import exotic.app.planta.model.users.User;
 import exotic.app.planta.model.organigrama.Cargo;
+import exotic.app.planta.model.commons.TipoIdentificacion;
+import org.hibernate.annotations.DynamicUpdate;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -14,19 +16,27 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
+@DynamicUpdate
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@Table(name = "integrante_personal")
+@Table(name = "integrante_personal", uniqueConstraints = @UniqueConstraint(
+        name = "uq_integrante_personal_documento", columnNames = {"tipo_identificacion", "numero_identificacion"}))
 public class IntegrantePersonal {
 
-    /**
-     * se deberia usar la cedula
-     */
+    /** Clave interna estable; el documento de identidad puede corregirse sin cambiar las referencias. */
     @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(nullable = false)
     private long id;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "tipo_identificacion", nullable = false, length = 20)
+    private TipoIdentificacion tipoIdentificacion;
+
+    @Column(name = "numero_identificacion", nullable = false, length = 30)
+    private String numeroIdentificacion;
 
     @Column(nullable = false)
     private String nombres;
@@ -87,6 +97,7 @@ public class IntegrantePersonal {
 
     private Estado estado;
 
+    // La asociacino con un User es opcional
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "usuario_id")
     private User usuario;

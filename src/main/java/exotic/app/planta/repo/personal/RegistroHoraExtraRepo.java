@@ -27,7 +27,7 @@ public interface RegistroHoraExtraRepo extends JpaRepository<RegistroHoraExtra, 
                     OR :q = ''
                     OR LOWER(i.nombres) LIKE LOWER(CONCAT('%', :q, '%'))
                     OR LOWER(i.apellidos) LIKE LOWER(CONCAT('%', :q, '%'))
-                    OR CAST(i.id AS string) LIKE CONCAT('%', :q, '%')
+                    OR LOWER(i.numeroIdentificacion) LIKE LOWER(CONCAT('%', :q, '%'))
                   )
             ORDER BY r.fecha DESC, r.horaInicio DESC, r.id DESC
             """)

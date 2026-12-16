@@ -65,7 +65,7 @@ public class BatchRecordRevision {
     @Column(name = "creada_por_nombre", nullable = false, length = 200, updatable = false)
     private String creadaPorNombre;
 
-    @Column(name = "creada_por_cedula", nullable = false, length = 30, updatable = false)
+    @Column(name = "creada_por_cedula", nullable = false, length = 60, updatable = false)
     private String creadaPorCedula;
 
     @Column(length = 500, updatable = false)

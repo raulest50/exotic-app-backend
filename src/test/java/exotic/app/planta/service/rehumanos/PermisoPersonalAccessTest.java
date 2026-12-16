@@ -36,7 +36,8 @@ class PermisoPersonalAccessTest {
         service = new PermisoPersonalService(solicitudes, mock(FirmaPermisoPersonalRepo.class),
                 mock(EventoPermisoPersonalRepo.class), mock(ConfiguracionPermisoPersonalRepo.class), empleados,
                 mock(UserRepository.class), mock(CargoOrganigramaRepo.class),
-                mock(FirmaVisualUsuarioService.class), mock(EntityManager.class));
+                mock(FirmaVisualUsuarioService.class), mock(EntityManager.class),
+                mock(exotic.app.planta.service.commons.IdentificacionVinculadaService.class));
     }
 
     @Test

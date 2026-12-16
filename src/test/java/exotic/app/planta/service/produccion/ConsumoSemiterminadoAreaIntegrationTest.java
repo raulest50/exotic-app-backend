@@ -442,7 +442,8 @@ class ConsumoSemiterminadoAreaIntegrationTest {
             User actor = new User();
             actor.setUsername("responsable-consumo-fixture");
             actor.setNombreCompleto("Responsable fixture");
-            actor.setCedula(55L);
+            actor.setTipoIdentificacion(exotic.app.planta.model.commons.TipoIdentificacion.CC);
+            actor.setNumeroIdentificacion("55");
             em.persist(actor);
             AreaOperativa area = em.find(AreaOperativa.class, ruta.areaId());
             area.setResponsableArea(actor);

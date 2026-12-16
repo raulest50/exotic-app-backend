@@ -16,7 +16,8 @@ public class UsersInitializer {
         // Primero super_master (por encima de master), luego master
         userRepository.findByUsername("super_master").orElseGet(() -> {
             User superMaster = User.builder()
-                    .cedula(2L)
+                    .tipoIdentificacion(exotic.app.planta.model.commons.TipoIdentificacion.CC)
+                    .numeroIdentificacion("2")
                     .username("super_master")
                     .password(PasswordConfig.encodePassword("sm1243", "super_master"))
                     .estado(1)
@@ -27,7 +28,8 @@ public class UsersInitializer {
             String username = "master";
             String rawPassword = "m1243";
             User master = User.builder()
-                    .cedula(1L)
+                    .tipoIdentificacion(exotic.app.planta.model.commons.TipoIdentificacion.CC)
+                    .numeroIdentificacion("1")
                     .username(username)
                     .password(PasswordConfig.encodePassword(rawPassword, username))
                     .estado(1)

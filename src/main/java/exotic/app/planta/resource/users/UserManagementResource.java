@@ -11,8 +11,11 @@ import exotic.app.planta.model.users.dto.UserAssignmentStatusDTO;
 import exotic.app.planta.security.ModuleTabAccessGuard;
 import exotic.app.planta.service.users.UserManagementService;
 import exotic.app.planta.service.users.UserOperationalCompatibilityService;
+import exotic.app.planta.dto.IdentificacionCambioDTOs;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService.ConflictoIdentificacion;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -40,8 +43,8 @@ public class UserManagementResource {
 
     @PostMapping
     public ResponseEntity<User> createUser(Authentication authentication, @RequestBody User user) {
-        requireUserManagementAccess(authentication);
-        User created = userManagementService.createUser(user);
+        User actor = requireUserManagementAccess(authentication);
+        User created = userManagementService.createUser(user, actor);
         created.setPassword("");
         return ResponseEntity.created(URI.create("/usuarios/" + created.getId())).body(created);
     }
@@ -60,8 +63,8 @@ public class UserManagementResource {
             Authentication authentication,
             @PathVariable Long userId,
             @RequestBody UpdateUserInfoDTO dto) {
-        requireUserManagementAccess(authentication);
-        User updated = userManagementService.patchUserInfo(userId, dto);
+        User actor = requireUserManagementAccess(authentication);
+        User updated = userManagementService.patchUserInfo(userId, dto, actor);
         updated.setPassword("");
         return ResponseEntity.ok(updated);
     }
@@ -162,7 +165,7 @@ public class UserManagementResource {
         return ResponseEntity.ok(users);
     }
 
-    private void requireUserManagementAccess(Authentication authentication) {
+    private User requireUserManagementAccess(Authentication authentication) {
         User actor = accessGuard.requireAnyTabAccess(
                 authentication,
                 ModuloSistema.USUARIOS,
@@ -172,6 +175,12 @@ public class UserManagementResource {
         if (actor.getEstado() != 1) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "El usuario no está activo.");
         }
+        return actor;
+    }
+
+    @ExceptionHandler(ConflictoIdentificacion.class)
+    public ResponseEntity<IdentificacionCambioDTOs.Error> identificacionRequiereRevision(ConflictoIdentificacion error) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(error.getRespuesta());
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

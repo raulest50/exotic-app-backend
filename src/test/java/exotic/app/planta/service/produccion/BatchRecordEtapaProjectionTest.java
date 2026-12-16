@@ -256,7 +256,8 @@ class BatchRecordEtapaProjectionTest {
         actor.setId(7L);
         actor.setUsername("responsable-cierre");
         actor.setNombreCompleto("Responsable Cierre");
-        actor.setCedula(7L);
+        actor.setTipoIdentificacion(exotic.app.planta.model.commons.TipoIdentificacion.CC);
+        actor.setNumeroIdentificacion("7");
         Producto producto = fabricacion ? new SemiTerminado() : new Terminado();
         producto.setProductoId("SEMI-CIERRE");
         producto.setNombre("Base cierre");

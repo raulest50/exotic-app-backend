@@ -15,6 +15,8 @@ import exotic.app.planta.model.users.dto.UpdateUserAccesosRequest;
 import exotic.app.planta.model.users.dto.UpdateUserInfoDTO;
 import exotic.app.planta.repo.usuarios.PasswordResetTokenRepository;
 import exotic.app.planta.repo.usuarios.UserRepository;
+import exotic.app.planta.model.commons.IdentificacionCambioEvento.Origen;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -39,6 +41,7 @@ public class UserManagementService {
     private final UserRepository userRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final UserOperationalCompatibilityService userOperationalCompatibilityService;
+    private final IdentificacionVinculadaService identificacion;
 
     public List<User> getAllUsers() {
         return userRepository.findAll();
@@ -48,14 +51,22 @@ public class UserManagementService {
         return userRepository.findByEstado(estado);
     }
 
-    public User createUser(User user) {
+    public User createUser(User user, User actor) {
+        identificacion.requireSource(actor, Origen.USER);
+        identificacion.validarAltaUsuario(user);
         user.setPassword(PasswordConfig.encodePassword(user.getPassword(), user.getUsername()));
-        return userRepository.save(user);
+        try { return userRepository.saveAndFlush(user); }
+        catch (DataIntegrityViolationException failure) { throw identificacion.traducirDuplicado(failure); }
     }
 
     public User updateUser(Long userId, User updatedUser) {
         User existing = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("User not found"));
+        if ((updatedUser.getTipoIdentificacion() != null || updatedUser.getNumeroIdentificacion() != null)
+                && (!java.util.Objects.equals(existing.getTipoIdentificacion(), updatedUser.getTipoIdentificacion())
+                || !java.util.Objects.equals(existing.getNumeroIdentificacion(), updatedUser.getNumeroIdentificacion()))) {
+            throw new IllegalArgumentException("La identificación se corrige desde la edición de información del usuario, con revisión del vínculo.");
+        }
         existing.setUsername(updatedUser.getUsername());
 
         if (updatedUser.getPassword() != null && !updatedUser.getPassword().isEmpty()) {
@@ -289,17 +300,21 @@ public class UserManagementService {
         return userRepository.save(user);
     }
 
-    public User patchUserInfo(Long userId, UpdateUserInfoDTO dto) {
-        User existing = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found"));
-        existing.setCedula(dto.getCedula());
+    public User patchUserInfo(Long userId, UpdateUserInfoDTO dto, User actor) {
+        if (dto == null) throw new IllegalArgumentException("La información del usuario es obligatoria.");
+        identificacion.requireSource(actor, Origen.USER);
+        var nuevo = IdentificacionVinculadaService.normalizar(dto.getTipoIdentificacion(), dto.getNumeroIdentificacion());
+        var estado = identificacion.bloquearUsuario(userId);
+        identificacion.actualizar(estado, nuevo, dto.getConfirmacionIdentificacion(), actor, Origen.USER);
+        User existing = estado.usuario();
         existing.setUsername(dto.getUsername());
         existing.setNombreCompleto(dto.getNombreCompleto());
         existing.setEmail(dto.getEmail());
         existing.setCel(dto.getCel());
         existing.setDireccion(dto.getDireccion());
         existing.setFechaNacimiento(dto.getFechaNacimiento());
-        return userRepository.save(existing);
+        try { return userRepository.saveAndFlush(existing); }
+        catch (DataIntegrityViolationException failure) { throw identificacion.traducirDuplicado(failure); }
     }
 
     public List<User> searchUser_by_DTO(SearchUserDTO searchUserDTO, int page, int size) {
@@ -314,15 +329,9 @@ public class UserManagementService {
 
         switch (searchUserDTO.getSearchType()) {
             case ID:
-                try {
-                    long cedula = Long.parseLong(searchUserDTO.getSearch());
-                    return userRepository.findAll(
-                            (root, query, cb) -> cb.equal(root.get("cedula"), cedula),
-                            pageable
-                    ).getContent();
-                } catch (NumberFormatException e) {
-                    return new ArrayList<>();
-                }
+                String documento = searchUserDTO.getSearch().trim().toUpperCase(java.util.Locale.ROOT);
+                return userRepository.findAll(
+                        (root, query, cb) -> cb.equal(root.get("numeroIdentificacion"), documento), pageable).getContent();
 
             case NAME:
                 return userRepository.findAll(

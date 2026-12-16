@@ -62,7 +62,8 @@ public class AuthResource {
 
         Map<String, Object> userData = new HashMap<>();
         userData.put("id", user.getId());
-        userData.put("cedula", user.getCedula());
+        userData.put("tipoIdentificacion", user.getTipoIdentificacion());
+        userData.put("numeroIdentificacion", user.getNumeroIdentificacion());
         userData.put("username", user.getUsername());
         userData.put("nombreCompleto", user.getNombreCompleto());
         userData.put("email", user.getEmail());

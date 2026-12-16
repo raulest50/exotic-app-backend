@@ -448,7 +448,8 @@ public class AreaProduccionService {
             User responsable = area.getResponsableArea();
             responsableDto = AreaOperativaResponseDTO.ResponsableAreaDTO.builder()
                     .id(responsable.getId())
-                    .cedula(responsable.getCedula())
+                    .tipoIdentificacion(responsable.getTipoIdentificacion())
+                    .numeroIdentificacion(responsable.getNumeroIdentificacion())
                     .username(responsable.getUsername())
                     .nombreCompleto(responsable.getNombreCompleto())
                     .build();

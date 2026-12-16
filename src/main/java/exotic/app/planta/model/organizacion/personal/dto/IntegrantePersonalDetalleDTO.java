@@ -1,6 +1,7 @@
 package exotic.app.planta.model.organizacion.personal.dto;
 
 import exotic.app.planta.model.organizacion.personal.IntegrantePersonal;
+import exotic.app.planta.model.commons.TipoIdentificacion;
 import lombok.Builder;
 import lombok.Data;
 
@@ -11,6 +12,8 @@ import java.time.LocalDateTime;
 @Builder
 public class IntegrantePersonalDetalleDTO {
     private Long id;
+    private TipoIdentificacion tipoIdentificacion;
+    private String numeroIdentificacion;
     private String nombres;
     private String apellidos;
     private String celular;
@@ -41,6 +44,8 @@ public class IntegrantePersonalDetalleDTO {
         }
         return IntegrantePersonalDetalleDTO.builder()
                 .id(integrante.getId())
+                .tipoIdentificacion(integrante.getTipoIdentificacion())
+                .numeroIdentificacion(integrante.getNumeroIdentificacion())
                 .nombres(integrante.getNombres())
                 .apellidos(integrante.getApellidos())
                 .celular(integrante.getCelular())

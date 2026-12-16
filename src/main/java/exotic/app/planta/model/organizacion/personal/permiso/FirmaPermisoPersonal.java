@@ -22,7 +22,7 @@ public class FirmaPermisoPersonal {
     @Column(nullable = false, updatable = false, length = 20) private String rol;
     @Column(nullable = false, updatable = false, length = 255) private String username;
     @Column(nullable = false, updatable = false, length = 255) private String nombre;
-    @Column(nullable = false, updatable = false, length = 30) private String cedula;
+    @Column(nullable = false, updatable = false, length = 60) private String cedula;
     @Column(nullable = false, updatable = false) private LocalDateTime firmadoEn;
     @Column(nullable = false, updatable = false, length = 64) private String hashContenido;
     @Column(nullable = false, updatable = false, length = 64) private String sha256;

@@ -14,6 +14,8 @@ Los incrementos actuales de `db/migration-v1-202612` son:
 | V003 | Configuracion de privacidad de visitantes | V138 |
 | V004 | Firma opcional al confirmar salida de visitantes | V140 |
 | V005 | Asignacion estructurada de cargos de personal y ocupacion UNA/VARIAS | V141 |
+| V006 | Clave interna generada y documento tipado editable de personal | V142 |
+| V007 | Documento tipado de usuarios, auditoria de correccion vinculada y snapshots ampliados | V143 |
 
 V003 conserva el SQL revisado de V138 en una migracion independiente; crea
 `visitantes_configuracion` y su borrador deshabilitado sin modificar visitas
@@ -42,6 +44,19 @@ ese estado tecnico solo si falta, sin alterar revisiones existentes. Su SQL es
 equivalente a V141 de la linea historica y no modifica V001 ni sus huellas.
 La aplicacion a bases, su ensayo y la admision de deployment quedan pendientes;
 la compilacion local no comprueba la ejecucion de estas migraciones.
+
+V006 separa el documento editable de la clave interna de personal, conservando
+todos los identificadores y referencias existentes. Agrega tipo y numero de
+identificacion unicos por pareja, copia el documento legado y habilita IDENTITY
+para las altas nuevas. Es equivalente a V142; requiere frontend y backend
+coordinados. El contrato, los supuestos de compatibilidad y la validacion
+pendiente se detallan en [PERSONAL_IDENTIFICACION.md](PERSONAL_IDENTIFICACION.md).
+
+V007 agrega tipo y numero a User sin alterar su clave interna ni borrar la cedula
+historica; los valores legados desconocidos conservan ambos campos nuevos NULL.
+Incluye auditoria append-only y amplitud para snapshots nuevos de identificacion.
+No modifica firmas, hashes o asociaciones existentes ni fuerza coincidencias entre
+datos legados. Es equivalente a V143; requiere ensayo y activacion coordinada.
 
 El manifiesto `docs/flyway/consolidacion-v1-202612.manifest.json` registra la
 evidencia disponible al preparar la raiz. Los resultados posteriores de CI y

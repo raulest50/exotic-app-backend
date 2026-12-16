@@ -67,7 +67,7 @@ public class AsignacionCargoService {
                         .replace("%", "\\%").replace("_", "\\_") + "%";
                 condiciones.add(cb.or(cb.like(cb.lower(root.get("nombres")), patron, '\\'),
                         cb.like(cb.lower(root.get("apellidos")), patron, '\\'),
-                        cb.like(root.get("id").as(String.class), patron, '\\')));
+                        cb.like(cb.lower(root.get("numeroIdentificacion")), patron, '\\')));
             }
             return cb.and(condiciones.toArray(Predicate[]::new));
         };

@@ -1,5 +1,7 @@
 package exotic.app.planta.model.organizacion.personal.dto;
 
+import exotic.app.planta.model.commons.TipoIdentificacion;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -18,8 +20,10 @@ public final class PermisoPersonalDTOs {
     public enum Scope { MIAS, POR_REVISAR, TODAS }
     public enum Decision { APROBAR, RECHAZAR }
 
-    public record Usuario(Long id, String username, String nombre) { }
-    public record Empleado(Long id, String nombre, String cargo, String proceso, Long usuarioId) { }
+    public record Usuario(Long id, String username, String nombre, TipoIdentificacion tipoIdentificacion, String numeroIdentificacion) { }
+    /** Document fields are a current reference, outside the historical signed content. */
+    public record Empleado(Long id, String nombre, String cargo, String proceso, Long usuarioId,
+                           TipoIdentificacion tipoIdentificacion, String numeroIdentificacion) { }
     public record Contexto(Long usuarioId, String usuarioNombre, int nivel, Empleado empleado, Usuario jefe,
                            boolean habilitado, List<String> impedimentos, boolean puedeRevisar,
                            boolean puedeConsultarTodas, boolean puedeConfigurar,

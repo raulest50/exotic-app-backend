@@ -402,7 +402,7 @@ public class ControlWorkflowService {
         data.put("id", user.getId());
         data.put("username", user.getUsername());
         data.put("nombre", user.getNombreCompleto());
-        data.put("cedula", Long.toString(user.getCedula()));
+        data.put("cedula", user.getDocumentoIdentificacion());
         return data;
     }
 

@@ -1,6 +1,7 @@
 package exotic.app.planta.repo.personal;
 
 import exotic.app.planta.model.organizacion.personal.IntegrantePersonal;
+import exotic.app.planta.model.commons.TipoIdentificacion;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -17,6 +18,12 @@ import org.springframework.data.jpa.repository.Lock;
  * Repository for IntegrantePersonal entity
  */
 public interface IntegrantePersonalRepo extends JpaRepository<IntegrantePersonal, Long>, JpaSpecificationExecutor<IntegrantePersonal> {
+
+    boolean existsByTipoIdentificacionAndNumeroIdentificacion(TipoIdentificacion tipoIdentificacion,
+                                                              String numeroIdentificacion);
+
+    boolean existsByTipoIdentificacionAndNumeroIdentificacionAndIdNot(TipoIdentificacion tipoIdentificacion,
+                                                                      String numeroIdentificacion, long id);
 
     long countByCargoOrganigrama_IdCargo(String cargoId);
 
@@ -49,7 +56,7 @@ public interface IntegrantePersonalRepo extends JpaRepository<IntegrantePersonal
                OR :searchText = ''
                OR LOWER(i.nombres) LIKE LOWER(CONCAT('%', :searchText, '%'))
                OR LOWER(i.apellidos) LIKE LOWER(CONCAT('%', :searchText, '%'))
-               OR CAST(i.id AS string) LIKE CONCAT('%', :searchText, '%')
+               OR LOWER(i.numeroIdentificacion) LIKE LOWER(CONCAT('%', :searchText, '%'))
             """)
     Page<IntegrantePersonal> findByNombresOrApellidosContainingIgnoreCase(@Param("searchText") String searchText, Pageable pageable);
 

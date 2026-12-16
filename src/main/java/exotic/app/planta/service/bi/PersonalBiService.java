@@ -47,7 +47,8 @@ public class PersonalBiService {
 
     private static final String[] HEADERS_DETALLE = {
             "ID registro",
-            "Cedula integrante",
+            "Tipo identificacion actual",
+            "Numero identificacion actual",
             "Nombre integrante",
             "Cargo",
             "Departamento",
@@ -369,7 +370,8 @@ public class PersonalBiService {
             Row row = sheet.createRow(rowIdx++);
             int c = 0;
             row.createCell(c++).setCellValue(registro.getId());
-            row.createCell(c++).setCellValue(registro.getIntegrante().getId());
+            row.createCell(c++).setCellValue(registro.getIntegrante().getTipoIdentificacion().name());
+            row.createCell(c++).setCellValue(registro.getIntegrante().getNumeroIdentificacion());
             row.createCell(c++).setCellValue(integranteNombre(registro));
             row.createCell(c++).setCellValue(registro.getIntegrante().getCargoVigente() != null ? registro.getIntegrante().getCargoVigente() : "");
             row.createCell(c++).setCellValue(registro.getIntegrante().getDepartamento() != null ? registro.getIntegrante().getDepartamento().name() : "");

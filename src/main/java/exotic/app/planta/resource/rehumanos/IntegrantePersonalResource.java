@@ -12,11 +12,16 @@ import exotic.app.planta.model.users.User;
 import exotic.app.planta.repo.usuarios.UserRepository;
 import exotic.app.planta.service.rehumanos.IntegrantePersonalService;
 import exotic.app.planta.service.rehumanos.RegistroHoraExtraService;
+import exotic.app.planta.dto.IdentificacionCambioDTOs;
+import exotic.app.planta.service.commons.IdentificacionVinculadaService.ConflictoIdentificacion;
+import exotic.app.planta.security.ModuleTabAccessGuard;
+import exotic.app.planta.model.users.ModuloSistema;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
@@ -27,6 +32,7 @@ import java.net.URI;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.Map;
 
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
@@ -43,6 +49,7 @@ public class IntegrantePersonalResource {
     private final IntegrantePersonalService integrantePersonalService;
     private final RegistroHoraExtraService registroHoraExtraService;
     private final UserRepository userRepository;
+    private final ModuleTabAccessGuard accessGuard;
 
     /**
      * POST endpoint to save a new IntegrantePersonal entity
@@ -53,11 +60,13 @@ public class IntegrantePersonalResource {
      */
     @PostMapping("/save")
     public ResponseEntity<IntegrantePersonalDetalleDTO> saveIntegrantePersonal(
+            Authentication authentication,
             @RequestBody IntegrantePersonalRequestDTO integrantePersonal,
             @RequestParam(value = "usuarioResponsable", defaultValue = "sistema") String usuarioResponsable
     ) {
         try {
-            IntegrantePersonalDetalleDTO saved = integrantePersonalService.saveIntegrantePersonal(integrantePersonal, usuarioResponsable);
+            User actor = requirePersonalAccess(authentication, "INCORPORACION");
+            IntegrantePersonalDetalleDTO saved = integrantePersonalService.saveIntegrantePersonal(integrantePersonal, actor);
             return ResponseEntity.created(URI.create("/integrantes-personal/" + saved.getId())).body(saved);
         } catch (RuntimeException e) {
             throw toResponseStatusException(e);
@@ -79,12 +88,14 @@ public class IntegrantePersonalResource {
 
     @PutMapping("/{id}")
     public ResponseEntity<IntegrantePersonalDetalleDTO> updateIntegrantePersonal(
+            Authentication authentication,
             @PathVariable Long id,
             @RequestBody IntegrantePersonalRequestDTO request,
             @RequestParam(value = "usuarioResponsable", defaultValue = "sistema") String usuarioResponsable
     ) {
         try {
-            return ResponseEntity.ok(integrantePersonalService.updateIntegrantePersonal(id, request, usuarioResponsable));
+            User actor = requirePersonalAccess(authentication, "CONSULTA");
+            return ResponseEntity.ok(integrantePersonalService.updateIntegrantePersonal(id, request, actor));
         } catch (RuntimeException e) {
             throw toResponseStatusException(e);
         }
@@ -224,6 +235,18 @@ public class IntegrantePersonalResource {
         } catch (RuntimeException e) {
             throw toResponseStatusException(e);
         }
+    }
+
+    private User requirePersonalAccess(Authentication authentication, String tab) {
+        User actor = accessGuard.requireAnyTabAccess(authentication, ModuloSistema.PERSONAL_PLANTA,
+                Map.of(tab, 1, "MAIN", 1), "No tiene acceso a esta operación de Gestión Humana.");
+        if (actor.getEstado() != 1) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "La cuenta no está activa.");
+        return actor;
+    }
+
+    @ExceptionHandler(ConflictoIdentificacion.class)
+    public ResponseEntity<IdentificacionCambioDTOs.Error> identificacionRequiereRevision(ConflictoIdentificacion error) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(error.getRespuesta());
     }
 
     private User getCurrentUser(Authentication authentication) {

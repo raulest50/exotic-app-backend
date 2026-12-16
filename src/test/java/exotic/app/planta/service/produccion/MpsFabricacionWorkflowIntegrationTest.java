@@ -204,7 +204,8 @@ class MpsFabricacionWorkflowIntegrationTest {
             User user = new User();
             user.setUsername("aprobador-fixture");
             user.setNombreCompleto("Aprobador fixture");
-            user.setCedula(1L);
+            user.setTipoIdentificacion(exotic.app.planta.model.commons.TipoIdentificacion.CC);
+            user.setNumeroIdentificacion("1");
             em.persist(user);
             return user;
         });
