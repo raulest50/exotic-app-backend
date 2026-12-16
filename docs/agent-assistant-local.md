@@ -1,5 +1,45 @@
 # AgentAssistant: API de pago y cupo estimado
 
+## Adjuntos en el compositor — 15 de diciembre de 2026
+
+Mejora visual implementada en el frontend, pendiente de despliegue. El botón de
+clip junto a Enviar abre el selector XLSX. Arrastrar archivos sobre el compositor
+muestra un borde y el mensaje «Suelta tu Excel para adjuntarlo» antes de soltarlos;
+la carga comienza al seleccionar o soltar. Se rechazan varios archivos a la vez.
+Los arrastres de texto conservan su comportamiento. Los límites y las
+validaciones del submódulo Excel siguen aplicándose.
+
+`src/pages/AgentAssistant/excel/AssistantExcelComposer.tsx` encapsula el selector,
+los eventos de archivos, el indicador de carga y la ficha con nombre, destino,
+Configurar y Quitar. `AssistantExcelSettings`, exportado desde
+`AssistantExcelPanel.tsx`, muestra la configuración en un diálogo después de
+subir el archivo. El panel conserva únicamente las acciones de exportación
+junto al resultado. `AgentAssistant.tsx` aporta el campo de pregunta y Enviar;
+`useAssistantExcel.ts` conserva el estado y expone el nombre del archivo en carga.
+Los contratos HTTP y el backend ejecutable no cambian; no hay dependencias nuevas.
+
+La historia `AdjuntosEnElCompositor` en `AgentAssistant.stories.tsx` permite
+revisar el flujo con respuestas simuladas, sin servidor ni consumo de OpenAI.
+Validación: `bun run lint` y `bun run vite build` correctos; persiste la advertencia
+previa de tamaño de bundle. La revisión manual local verificó el selector con un
+XLSX ficticio, el diálogo, el cambio de destino, las etiquetas accesibles, la ficha,
+su retirada y la conservación de la pregunta; la consola no mostró errores ni
+advertencias. Ladle no pudo cargar por la incompatibilidad existente de su Vite 6
+con el plugin React de Vite 8; se revisó la misma historia con Vite 8 mediante una
+entrada temporal, retirada al terminar. No se ejecutaron suites automatizadas.
+Quedan pendientes el arrastre de un archivo desde el sistema operativo y el
+recorrido real de API upload→consulta→descarga. No se consultaron bases de datos
+ni se desplegaron cambios.
+
+Pendiente de sincronización manual con Gaphor: en «AgentAssistant — integración
+local», añadir `AssistantExcelComposer.tsx` dentro del submódulo Excel del frontend,
+su composición por `AgentAssistant.tsx` y su uso del hook y del diálogo; precisar
+que `AssistantExcelPanel.tsx` conserva configuración y exportación, sin el selector
+visible inicial. En «AgentAssistant — uso de solo lectura», incorporar clip o
+arrastre→carga→configuración→ficha, y situar las descargas junto al resultado.
+El arrastre del archivo es independiente del arrastre de la mascota a las esquinas.
+No se ha editado `ExoticApp.gaphor`; continúa la deuda previa documentada abajo.
+
 ## Maestro de proveedores — 10 de diciembre de 2026
 
 Se añade `asistente_proveedores` al registro único del compilador y del prompt.
