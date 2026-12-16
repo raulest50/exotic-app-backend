@@ -8,6 +8,7 @@ public record ApplicationVersionResponse(
         String component,
         String origin,
         String revision,
+        String commitMessage,
         String committedAt,
         String builtAt,
         Boolean dirty,

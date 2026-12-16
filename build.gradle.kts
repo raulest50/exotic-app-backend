@@ -1,6 +1,7 @@
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Properties
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 plugins {
@@ -40,6 +41,18 @@ val generateApplicationVersion = tasks.register("generateApplicationVersion") {
 			null
 		}
 		fun number(value: String?): String? = value?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) }
+		fun commitMessage(value: String?): String? {
+			if (value == null || value.length > 8192) return null
+			val message = value.replace("\r\n", "\n").replace('\r', '\n').trim()
+			return message.takeIf { it.isNotEmpty() && it.none { character ->
+				(character.code < 32 && character != '\t' && character != '\n') || character.code == 127
+			} }
+		}
+		fun decodedCommitMessage(value: String): String? = try {
+			if (value.length > 43692) null else commitMessage(String(Base64.getDecoder().decode(value), Charsets.UTF_8))
+		} catch (_: IllegalArgumentException) {
+			null
+		}
 		fun git(vararg arguments: String): String? {
 			var process: Process? = null
 			var output: File? = null
@@ -66,7 +79,7 @@ val generateApplicationVersion = tasks.register("generateApplicationVersion") {
 				}
 				process = command.start()
 				if (process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0) {
-					output.bufferedReader().use { it.readLine()?.trim().orEmpty() }
+					if (output.length() > 65536) null else output.readText(Charsets.UTF_8).trim()
 				} else {
 					logger.info("Version metadata: Git lookup did not complete successfully.")
 					null
@@ -87,6 +100,13 @@ val generateApplicationVersion = tasks.register("generateApplicationVersion") {
 		val sourceRevision = revision(supplied("EXOTIC_SOURCE_REVISION") ?: gitRevision)
 		val committedAt = timestamp(supplied("EXOTIC_SOURCE_COMMITTED_AT")
 			?: sourceRevision?.let { git("show", "-s", "--format=%cI", it) })
+		val encodedMessage = if (supplied("EXOTIC_SOURCE_REVISION")?.lowercase() == sourceRevision) {
+			supplied("EXOTIC_SOURCE_COMMIT_MESSAGE_BASE64")
+		} else null
+		val sourceMessage = sourceRevision?.let {
+			if (encodedMessage != null) decodedCommitMessage(encodedMessage)
+			else commitMessage(git("show", "-s", "--format=%B", it))
+		}
 		val dirty = supplied("EXOTIC_SOURCE_DIRTY")?.let {
 			it.takeIf { value -> value == "true" || value == "false" }
 		} ?: if (supplied("EXOTIC_SOURCE_DIRTY") == null && sourceRevision != null && sourceRevision == gitRevision) {
@@ -97,6 +117,7 @@ val generateApplicationVersion = tasks.register("generateApplicationVersion") {
 		val values = mapOf(
 			"origin" to origin,
 			"revision" to sourceRevision,
+			"commitMessage" to sourceMessage,
 			"committedAt" to committedAt,
 			"builtAt" to timestamp(supplied("EXOTIC_BUILT_AT") ?: Instant.now().toString()),
 			"dirty" to dirty,
@@ -131,7 +152,7 @@ tasks.register("versionInfo") {
 		}
 		println("Backend: last processed build snapshot (a running JVM may still use an earlier build).")
 		if (metadata.isEmpty()) println("Metadata unavailable. Run build or bootRun to generate a snapshot.")
-		listOf("origin", "revision", "committedAt", "builtAt", "dirty", "ciRunNumber", "ciRunId",
+		listOf("origin", "revision", "commitMessage", "committedAt", "builtAt", "dirty", "ciRunNumber", "ciRunId",
 			"ciRunAttempt", "buildRunId", "buildRunAttempt").forEach { key ->
 			println("$key=${metadata.getProperty(key) ?: "unavailable"}")
 		}

@@ -27,8 +27,10 @@ public class ApplicationVersionService {
         if ("manual".equals(origin) && environmentResolver.isLocal()) {
             origin = "development";
         }
+        String sourceRevision = revision(value(metadata, "revision"));
         version = new ApplicationVersionResponse(
-                "backend", origin, revision(value(metadata, "revision")),
+                "backend", origin, sourceRevision,
+                sourceRevision == null ? null : commitMessage(value(metadata, "commitMessage")),
                 timestamp(value(metadata, "committedAt")), timestamp(value(metadata, "builtAt")),
                 dirty(value(metadata, "dirty")), number(value(metadata, "ciRunNumber")),
                 number(value(metadata, "ciRunId")), number(value(metadata, "ciRunAttempt")),
@@ -67,6 +69,14 @@ public class ApplicationVersionService {
         } catch (DateTimeException ignored) {
             return null;
         }
+    }
+
+    private static String commitMessage(String value) {
+        if (value == null || value.length() > 8192) return null;
+        String message = value.replace("\r\n", "\n").replace('\r', '\n').trim();
+        boolean invalidControl = message.chars().anyMatch(code ->
+                (code < 32 && code != 9 && code != 10) || code == 127);
+        return message.isBlank() || invalidControl ? null : message;
     }
 
     private static Boolean dirty(String value) {
