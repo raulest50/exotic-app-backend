@@ -7,6 +7,9 @@ import exotic.app.planta.model.users.ModuloAcceso;
 import exotic.app.planta.model.users.ModuloSistema;
 import exotic.app.planta.model.users.TabAcceso;
 import exotic.app.planta.repo.agentassistant.AgentAssistantQueryRepository;
+import exotic.app.planta.security.JwtTokenProvider;
+import exotic.app.planta.service.agentassistant.excel.AssistantExcelService;
+import exotic.app.planta.service.agentassistant.excel.AssistantExcelTypes;
 import exotic.app.planta.service.commons.BackupTotalExportService;
 import exotic.app.planta.service.commons.DatabaseImportMaintenanceService;
 import exotic.app.planta.service.users.AgentAssistantAccessService;
@@ -27,6 +30,8 @@ import org.springframework.web.server.ResponseStatusException;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,6 +52,8 @@ class AgentAssistantServiceTest {
     @Mock BackupTotalExportService backups;
     @Mock DatabaseImportMaintenanceService maintenance;
     @Mock DatabaseImportMaintenanceService.Access workAdmission;
+    @Mock AssistantExcelService excel;
+    @Mock JwtTokenProvider tokens;
     final AgentAssistantContext context = new AgentAssistantContext(
             new ByteArrayResource("Dominio de prueba: una OP pertenece a producción.".getBytes(StandardCharsets.UTF_8)),
             new ByteArrayResource("Modelo de prueba: OrdenProduccion relaciona producto y lote.".getBytes(StandardCharsets.UTF_8)));
@@ -56,7 +63,7 @@ class AgentAssistantServiceTest {
 
     @BeforeEach void createService() {
         service = new AgentAssistantService(access, Optional.of(gateway), queries, backups, new ObjectMapper(), context, maintenance,
-                mock(exotic.app.planta.service.agentassistant.excel.AssistantExcelService.class), mock(exotic.app.planta.security.JwtTokenProvider.class));
+                excel, tokens);
         lenient().when(maintenance.tryEnterWork()).thenReturn(workAdmission);
         lenient().when(gateway.connectionId()).thenReturn("initial-connection");
         lenient().when(gateway.usage()).thenReturn(new AssistantAiGateway.Usage(false, null));
@@ -359,6 +366,96 @@ class AgentAssistantServiceTest {
         verify(queries, times(1)).execute(any());
     }
 
+    @Test void completedExcelOperationCannotBeReplayedFromAnotherJwtForTheSameUser() throws Exception {
+        var fixture = completedOperation(true);
+        Authentication replacementSession = new UsernamePasswordAuthenticationToken(
+                fixture.actor().getUsername(), "fixture-excel-session-b", List.of());
+        when(access.requireRead(replacementSession)).thenReturn(fixture.actor());
+        when(tokens.parseClaims("fixture-excel-session-b")).thenReturn(validClaims(fixture.actor()));
+
+        // GET already enforces the Excel session boundary; retrying POST must enforce it too.
+        assertThatThrownBy(() -> service.operation(replacementSession, fixture.completed().id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        var returnedToOtherSession = new java.util.concurrent.atomic.AtomicReference<AgentAssistantService.Operation>();
+        assertThatThrownBy(() -> returnedToOtherSession.set(
+                service.execute(replacementSession, fixture.completed().id())))
+                .as("A second JWT must not receive the completed Excel operation, its rows or backup ID")
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(returnedToOtherSession.get()).isNull();
+        verify(backups, times(1)).createJob(fixture.actor());
+        verify(queries, times(1)).execute(any());
+    }
+
+    @Test void completedExcelOperationCannotBeReplayedAfterItsJwtExpires() throws Exception {
+        var fixture = completedOperation(true);
+        when(tokens.parseClaims("fixture-excel-session-a")).thenReturn(io.jsonwebtoken.Jwts.claims()
+                .setSubject(fixture.actor().getUsername())
+                .setExpiration(Date.from(Instant.now().minusSeconds(1))));
+
+        assertThatThrownBy(() -> service.operation(fixture.authentication(), fixture.completed().id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        var returnedAfterExpiration = new java.util.concurrent.atomic.AtomicReference<AgentAssistantService.Operation>();
+        assertThatThrownBy(() -> returnedAfterExpiration.set(
+                service.execute(fixture.authentication(), fixture.completed().id())))
+                .as("An expired JWT must not recover Excel rows or the backup ID by replaying POST")
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        assertThat(returnedAfterExpiration.get()).isNull();
+        verify(backups, times(1)).createJob(fixture.actor());
+        verify(queries, times(1)).execute(any());
+    }
+
+    @Test void completedExcelOperationRemainsIdempotentForItsOriginalJwt() throws Exception {
+        var fixture = completedOperation(true);
+
+        var repeated = service.execute(fixture.authentication(), fixture.completed().id());
+
+        assertThat(repeated).isEqualTo(fixture.completed());
+        assertThat(repeated.result().rows()).containsExactly(List.of("MP1", "Material ficticio"));
+        assertThat(repeated.backupId()).isEqualTo("backup-1");
+        verify(backups, times(1)).createJob(fixture.actor());
+        verify(queries, times(1)).execute(any());
+    }
+
+    @Test void completedExcelOperationCannotBeReplayedAfterItsViewPermissionIsRevoked() throws Exception {
+        var fixture = completedOperation(true);
+        // Keep another view and export access so rejection specifically concerns the original view.
+        User withoutProducts = reader(Map.of(
+                ModuloSistema.STOCK, Set.of("CONSOLIDADO"),
+                ModuloSistema.OPERACIONES_CRITICAS_BD, Set.of("EXPORTACION_DATOS")));
+        when(access.requireRead(fixture.authentication())).thenReturn(withoutProducts);
+
+        assertThatThrownBy(() -> service.operation(fixture.authentication(), fixture.completed().id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        var returnedAfterRevocation = new java.util.concurrent.atomic.AtomicReference<AgentAssistantService.Operation>();
+        assertThatThrownBy(() -> returnedAfterRevocation.set(
+                service.execute(fixture.authentication(), fixture.completed().id())))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThat(returnedAfterRevocation.get()).isNull();
+        verify(backups, times(1)).createJob(fixture.actor());
+        verify(queries, times(1)).execute(any());
+    }
+
+    @Test void completedOperationWithoutExcelRemainsIdempotentAcrossJwtSessionsOfTheSameUser() throws Exception {
+        var fixture = completedOperation(false);
+        Authentication replacementSession = new UsernamePasswordAuthenticationToken(
+                fixture.actor().getUsername(), "fixture-non-excel-session-b", List.of());
+        when(access.requireRead(replacementSession)).thenReturn(fixture.actor());
+
+        var repeated = service.execute(replacementSession, fixture.completed().id());
+
+        assertThat(repeated).isEqualTo(fixture.completed());
+        assertThat(service.operation(replacementSession, fixture.completed().id())).isEqualTo(fixture.completed());
+        verify(backups, times(1)).createJob(fixture.actor());
+        verify(queries, times(1)).execute(any());
+        verifyNoInteractions(excel, tokens);
+    }
+
     @Test void aFailedBackupPreventsTheSelect() throws Exception {
         authorized();
         proposedQuery();
@@ -578,11 +675,57 @@ class AgentAssistantServiceTest {
         return new BackupTotalJobResponseDTO("backup-1", state, "backup.dump", LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now().plusMinutes(15), null, null);
     }
 
+    private record CompletedOperationFixture(Authentication authentication, User actor,
+                                             AgentAssistantService.Operation completed) { }
+
+    private io.jsonwebtoken.Claims validClaims(User actor) {
+        return io.jsonwebtoken.Jwts.claims().setSubject(actor.getUsername())
+                .setExpiration(Date.from(Instant.now().plusSeconds(300)));
+    }
+
+    private CompletedOperationFixture completedOperation(boolean withExcel) throws InterruptedException {
+        User actor = warehouseReader(true);
+        Authentication session = new UsernamePasswordAuthenticationToken(
+                actor.getUsername(), "fixture-excel-session-a", List.of());
+        when(access.requireRead(session)).thenReturn(actor);
+        when(gateway.enabled()).thenReturn(true);
+        proposedQuery();
+        AssistantExcelTypes.LookupRequest lookup = null;
+        if (withExcel) {
+            lookup = new AssistantExcelTypes.LookupRequest(
+                    "fixture-attachment", 0, 0, "asistente_productos", "producto_id", false);
+            when(tokens.parseClaims("fixture-excel-session-a")).thenReturn(validClaims(actor));
+            when(excel.select(any(AssistantExcelTypes.Owner.class), any(AssistantExcelTypes.LookupRequest.class)))
+                    .thenReturn(new AssistantExcelTypes.SelectedList(List.of("MP1"), 1, 0, 0));
+            when(excel.attachmentExpiration(any(AssistantExcelTypes.Owner.class), anyString()))
+                    .thenReturn(Instant.now().plusSeconds(300));
+        }
+        when(backups.createJob(actor)).thenReturn(backup("LISTO"));
+        when(backups.getDownloadPayload(actor, "backup-1")).thenAnswer(invocation -> new BackupTotalExportService.DownloadPayload(
+                new InputStreamResource(new ByteArrayInputStream(new byte[]{1})), "backup.dump", 1));
+        when(queries.execute(any())).thenReturn(new AgentAssistantQueryRepository.QueryResult(
+                List.of("producto_id", "nombre"), List.of(List.of("MP1", "Material ficticio")), false));
+
+        var proposal = service.chat(session, new AgentAssistantService.ChatRequest(
+                "Lista los productos de la seleccion", List.of(), lookup)).proposal();
+        assertThat(proposal).isNotNull();
+        service.execute(session, proposal.id());
+        var completed = awaitTerminal(session, proposal.id());
+        assertThat(completed.state()).isEqualTo("COMPLETE");
+        assertThat(completed.result().rows()).containsExactly(List.of("MP1", "Material ficticio"));
+        assertThat(completed.backupId()).isEqualTo("backup-1");
+        return new CompletedOperationFixture(session, actor, completed);
+    }
+
     private AgentAssistantService.Operation awaitTerminal(String id) throws InterruptedException {
+        return awaitTerminal(authentication, id);
+    }
+
+    private AgentAssistantService.Operation awaitTerminal(Authentication session, String id) throws InterruptedException {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
         AgentAssistantService.Operation operation;
         do {
-            operation = service.operation(authentication, id);
+            operation = service.operation(session, id);
             if (!operation.state().equals("BACKING_UP")) return operation;
             Thread.sleep(5);
         } while (System.nanoTime() < deadline);

@@ -205,6 +205,8 @@ public class AgentAssistantService {
         RunningOperation existing = operations.get(proposalId);
         if (existing != null && existing.owner.equals(actor.getId())) {
             requireTable(authentication, existing.table);
+            if (existing.proposal.attachmentId != null)
+                ensureExcelAccess(authentication, existing.proposal.excelOwner, existing.table, existing.proposal.attachmentId);
             return existing.view();
         }
         Proposal proposal = proposals.get(proposalId);
